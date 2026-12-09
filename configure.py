@@ -1654,15 +1654,24 @@ def write_archive(top, tar, runner=subprocess.run):
     that in the format of sha256sum; return the archive's path."""
     dest, name = os.path.split(top)
     archive = os.path.join(dest, name + ".tar.gz")
-    safe_remove(archive)
-    cmd = tar_command(tar, archive, dest, name)
-    print("Running %s" % subprocess.list2cmdline(cmd))
-    result = runner(cmd)
-    if result.returncode != 0 or not os.path.isfile(archive):
-        raise DepsError("%s returned %s" % (subprocess.list2cmdline(cmd), result.returncode))
-    digest = sha256_of(archive)
-    with open(archive + ".sha256", "w", encoding="utf-8", newline="\n") as f:
-        f.write("%s  %s\n" % (digest, os.path.basename(archive)))
+    # Stage both files in the output folder and replace the final ones only
+    # when tar and the hash have succeeded, so a failed repack leaves an
+    # earlier archive and its .sha256 as they were.
+    staging = tempfile.mkdtemp(prefix=".%s." % name, dir=dest)
+    try:
+        staged = os.path.join(staging, os.path.basename(archive))
+        cmd = tar_command(tar, staged, dest, name)
+        print("Running %s" % subprocess.list2cmdline(cmd))
+        result = runner(cmd)
+        if result.returncode != 0 or not os.path.isfile(staged):
+            raise DepsError("%s returned %s" % (subprocess.list2cmdline(cmd), result.returncode))
+        digest = sha256_of(staged)
+        with open(staged + ".sha256", "w", encoding="utf-8", newline="\n") as f:
+            f.write("%s  %s\n" % (digest, os.path.basename(archive)))
+        os.replace(staged, archive)
+        os.replace(staged + ".sha256", archive + ".sha256")
+    finally:
+        safe_remove(staging)
     print("Wrote %s, SHA-256 %s" % (archive, digest))
     return archive
 

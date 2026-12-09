@@ -464,13 +464,49 @@ class TestArchive(unittest.TestCase):
             digest, name = Path(archive + ".sha256").read_text().split()
             self.assertEqual((digest, name), (configure.sha256_of(archive), "aidm-0.3.0-windows-x64.tar.gz"))
 
-    def test_failed_tar_stops(self):
+    def test_failed_tar_leaves_an_existing_archive_and_its_sha256(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            top = Path(tmp, "aidm-0.3.0-windows-x64")
+            top.mkdir()
+            archive = Path(tmp, "aidm-0.3.0-windows-x64.tar.gz")
+            checksum = Path(str(archive) + ".sha256")
+            archive.write_bytes(b"the earlier archive")
+            checksum.write_text("0" * 64 + "  aidm-0.3.0-windows-x64.tar.gz\n")
+
+            def runner(cmd):
+                # tar wrote part of the archive before it failed.
+                Path(cmd[cmd.index("-czf") + 1]).write_bytes(b"partial")
+                return SimpleNamespace(returncode=2)
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaises(configure.DepsError):
+                    configure.write_archive(str(top), "tar", runner=runner)
+            self.assertEqual(archive.read_bytes(), b"the earlier archive")
+            self.assertEqual(checksum.read_text(), "0" * 64 + "  aidm-0.3.0-windows-x64.tar.gz\n")
+            self.assertEqual(sorted(os.listdir(tmp)), sorted([archive.name, checksum.name, top.name]))
+
+    def test_failed_tar_with_no_earlier_archive_leaves_nothing(self):
         with tempfile.TemporaryDirectory() as tmp:
             top = Path(tmp, "aidm-0.3.0-windows-x64")
             top.mkdir()
             with contextlib.redirect_stdout(io.StringIO()):
                 with self.assertRaises(configure.DepsError):
                     configure.write_archive(str(top), "tar", runner=lambda cmd: SimpleNamespace(returncode=2))
+            self.assertEqual(os.listdir(tmp), [top.name])
+
+    def test_a_new_archive_replaces_the_earlier_pair(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            top = FakeBuild(tmp).lay_out("cpu")
+            archive = Path(top.parent, "aidm-0.3.0-windows-x64.tar.gz")
+            archive.write_bytes(b"the earlier archive")
+            Path(str(archive) + ".sha256").write_text("stale\n")
+            with contextlib.redirect_stdout(io.StringIO()):
+                configure.write_archive(str(top), "tar")
+            digest, name = Path(str(archive) + ".sha256").read_text().split()
+            self.assertEqual((digest, name), (configure.sha256_of(str(archive)), archive.name))
+            with tarfile.open(archive) as t:
+                self.assertIn("aidm-0.3.0-windows-x64/engine/run.bat", t.getnames())
+            self.assertEqual(sorted(p for p in os.listdir(top.parent) if p.startswith(".")), [])
 
 
 class TestCheckPackage(unittest.TestCase):
