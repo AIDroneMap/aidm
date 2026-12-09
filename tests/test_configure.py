@@ -707,7 +707,7 @@ class TestReadRequirements(unittest.TestCase):
         # provides it on Windows, python3-setuptools of configure.sh on Linux.
         requirements = str(ROOT / "requirements.txt")
         self.assertEqual(dict(configure.read_requirements(requirements, platform_name="win32"))["setuptools"],
-                         "68.1.2")
+                         "84.2.1")
         self.assertIn("codem", dict(configure.read_requirements(requirements, platform_name="win32")))
         self.assertNotIn("setuptools", dict(configure.read_requirements(requirements, platform_name="linux")))
         self.assertIn("python3-setuptools", (ROOT / "configure.sh").read_text())
