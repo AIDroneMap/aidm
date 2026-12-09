@@ -541,8 +541,17 @@ class TestOpenSfMCudaConfigure(unittest.TestCase):
     """OpenSfM's configure command is its own CMake run, so it takes the
     Visual Studio instance that configure.py checked from the recipe."""
 
+    def opensfm_cmake(self):
+        # CI tars the branch into /code without SuperBuild, so /code holds the
+        # SuperBuild of the image. The branch's own copy is the one at /src.
+        path = ROOT / "SuperBuild" / "cmake" / "External-OpenSfM.cmake"
+        branch_path = Path("/src/SuperBuild/cmake/External-OpenSfM.cmake")
+        if ROOT == Path("/code") and branch_path.exists():
+            path = branch_path
+        return path.read_text()
+
     def cuda_branch(self):
-        text = (ROOT / "SuperBuild" / "cmake" / "External-OpenSfM.cmake").read_text()
+        text = self.opensfm_cmake()
         match = re.search(r'if\(AIDM_WINDOWS_VARIANT STREQUAL "cuda"\)(.*?)\n  else\(\)', text, re.S)
         self.assertIsNotNone(match, "the cuda branch of the WIN32 configure path is missing")
         return match.group(1)
@@ -557,7 +566,7 @@ class TestOpenSfMCudaConfigure(unittest.TestCase):
         self.assertIn('-T "${CMAKE_GENERATOR_TOOLSET}" -DOPENSFM_USE_CUDA=ON ${AIDM_CUDA_ARGS}', branch)
 
     def test_only_the_cuda_branch_forwards_the_generator_instance(self):
-        text = (ROOT / "SuperBuild" / "cmake" / "External-OpenSfM.cmake").read_text()
+        text = self.opensfm_cmake()
         self.assertEqual(text.count("-DCMAKE_GENERATOR_INSTANCE"), 1)
 
 
