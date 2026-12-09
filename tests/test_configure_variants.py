@@ -537,6 +537,30 @@ class TestVariantArguments(unittest.TestCase):
                                     "-DCMAKE_GENERATOR_INSTANCE=C:/VS/18", "-T", "v143,cuda=C:/CUDA/v12.9"])
 
 
+class TestOpenSfMCudaConfigure(unittest.TestCase):
+    """OpenSfM's configure command is its own CMake run, so it takes the
+    Visual Studio instance that configure.py checked from the recipe."""
+
+    def cuda_branch(self):
+        text = (ROOT / "SuperBuild" / "cmake" / "External-OpenSfM.cmake").read_text()
+        match = re.search(r'if\(AIDM_WINDOWS_VARIANT STREQUAL "cuda"\)(.*?)\n  else\(\)', text, re.S)
+        self.assertIsNotNone(match, "the cuda branch of the WIN32 configure path is missing")
+        return match.group(1)
+
+    def test_cuda_configure_forwards_the_generator_instance(self):
+        branch = self.cuda_branch()
+        self.assertRegex(branch, r'if\(CMAKE_GENERATOR_INSTANCE\)\s+list\(APPEND _opensfm_gpu_args '
+                                 r'"-DCMAKE_GENERATOR_INSTANCE=\$\{CMAKE_GENERATOR_INSTANCE\}"\)')
+
+    def test_cuda_configure_keeps_the_toolset_and_cuda_arguments(self):
+        branch = self.cuda_branch()
+        self.assertIn('-T "${CMAKE_GENERATOR_TOOLSET}" -DOPENSFM_USE_CUDA=ON ${AIDM_CUDA_ARGS}', branch)
+
+    def test_only_the_cuda_branch_forwards_the_generator_instance(self):
+        text = (ROOT / "SuperBuild" / "cmake" / "External-OpenSfM.cmake").read_text()
+        self.assertEqual(text.count("-DCMAKE_GENERATOR_INSTANCE"), 1)
+
+
 class TestBuildVariantMarker(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
