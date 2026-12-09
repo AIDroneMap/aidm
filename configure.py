@@ -12,8 +12,9 @@ writes dist/aidm-<version>-windows-x64[-cuda].tar.gz with a .sha256 file.
 
 `build` takes a variant, `cpu` (the default) or `cuda` (ADR 0006). The cpu
 variant builds OpenMVS and OpenSfM without CUDA. The cuda variant builds
-them with the CUDA toolkit that CUDA_PATH names, then copies into the
-install folder the CUDA runtime DLLs the built tools import. After the
+them with the CUDA toolkit that CUDA_PATH names and the MSVC toolset v143,
+both of which it checks before the build, then copies into the install
+folder the CUDA runtime DLLs the built tools import. After the
 build, both variants list the DLLs of the install folder and read the
 imports of every executable and module the package holds. A cpu build stops
 when it holds or imports any CUDA DLL. A cuda build stops when a tool
@@ -121,6 +122,10 @@ DEFAULT_VARIANT = "cpu"
 VARIANT_MARKER = ".aidm-variant"
 # The CUDA release the cuda variant builds with (docs/specs/0113-windows-engine-0.3.0.md).
 CUDA_RELEASE = "12.9"
+# The MSVC platform toolset of the cuda variant. nvcc of CUDA 12.9 refuses
+# MSVC 19.5x, the compiler of the toolset v145 that Visual Studio 2026 uses
+# by default, and takes MSVC 19.4x, the compiler of v143.
+CUDA_PLATFORM_TOOLSET = "v143"
 # The MSBuild files of the toolkit itself. CMake's toolset cuda=<folder>
 # reads them there, so the build needs no CUDA integration in Visual Studio.
 CUDA_MSBUILD_EXTENSIONS = os.path.join("extras", "visual_studio_integration", "MSBuildExtensions")
@@ -922,7 +927,10 @@ def build(variant=DEFAULT_VARIANT):
     print("Windows variant: %s" % variant)
     build_dir = os.path.join(ROOT, "SuperBuild", "build")
     check_build_variant(build_dir, variant)
-    cuda_folder = cuda_toolkit(os.environ) if variant == "cuda" else None
+    cuda_folder = None
+    if variant == "cuda":
+        cuda_folder = cuda_toolkit(os.environ)
+        cuda_platform_toolset(os.environ)
     configure_args = superbuild_variant_args(variant, cuda_folder)
 
     pin = load_pin()
@@ -1086,11 +1094,47 @@ def cuda_toolkit(env, runner=subprocess.run):
     return folder
 
 
+def cuda_platform_toolset(env):
+    """Return the MSVC version of the toolset CUDA_PLATFORM_TOOLSET, or raise DepsError.
+
+    VSINSTALLDIR names the Visual Studio of the developer shell. MSBuild
+    builds with the toolset only when that Visual Studio holds its MSBuild
+    files, the file that names its MSVC version, and the x64 compiler of
+    that MSVC. Visual Studio 2022 and 2026 keep them in the same places.
+    """
+    by_name = {key.upper(): value for key, value in env.items()}
+    vs = by_name.get("VSINSTALLDIR", "")
+    if not vs or not os.path.isdir(vs):
+        raise DepsError("The cuda variant needs a Visual Studio with the MSVC toolset %s, and VSINSTALLDIR (%s) "
+                        "names no folder. Run configure.py from a Visual Studio developer shell."
+                        % (CUDA_PLATFORM_TOOLSET, vs or "not set"))
+    why = ("The cuda variant builds with the MSVC toolset %s, because nvcc of CUDA %s refuses the MSVC "
+           "of the toolset v145." % (CUDA_PLATFORM_TOOLSET, CUDA_RELEASE))
+    install = ("Install the MSVC %s build tools into that Visual Studio: in Visual Studio 2026 they are "
+               "the component Microsoft.VisualStudio.Component.VC.14.44.17.14.x86.x64." % CUDA_PLATFORM_TOOLSET)
+    props = os.path.join(vs, "MSBuild", "Microsoft", "VC", "v170", "Platforms", "x64", "PlatformToolsets",
+                         CUDA_PLATFORM_TOOLSET, "Toolset.props")
+    version_file = os.path.join(vs, "VC", "Auxiliary", "Build",
+                                "Microsoft.VCToolsVersion.%s.default.txt" % CUDA_PLATFORM_TOOLSET)
+    for required in (props, version_file):
+        if not os.path.isfile(required):
+            raise DepsError("%s %s has no %s. %s" % (why, vs, os.path.relpath(required, vs), install))
+    with open(version_file, encoding="utf-8") as f:
+        version = f.read().strip()
+    cl = os.path.join(vs, "VC", "Tools", "MSVC", version, "bin", "Hostx64", "x64", "cl.exe")
+    if not version or not os.path.isfile(cl):
+        raise DepsError("%s %s names MSVC %r, and %s has no %s. %s"
+                        % (why, version_file, version, vs, os.path.relpath(cl, vs), install))
+    print("MSVC toolset %s: MSVC %s in %s" % (CUDA_PLATFORM_TOOLSET, version, vs))
+    return version
+
+
 def superbuild_variant_args(variant, cuda_folder=None):
     """The arguments of the SuperBuild's configure command for variant.
 
     The cuda variant also names the toolkit and selects the toolset
-    cuda=<toolkit>, which the external projects of the SuperBuild take on.
+    CUDA_PLATFORM_TOOLSET,cuda=<toolkit>, which the external projects of
+    the SuperBuild take on.
     """
     if variant not in VARIANTS:
         raise DepsError("Unknown variant %r: expected %s" % (variant, " or ".join(VARIANTS)))
@@ -1099,7 +1143,7 @@ def superbuild_variant_args(variant, cuda_folder=None):
         if not cuda_folder:
             raise DepsError("The cuda variant needs the folder of the CUDA toolkit")
         folder = cuda_folder.replace("\\", "/").rstrip("/")
-        args += ["-DAIDM_CUDA_TOOLKIT=%s" % folder, "-T", "cuda=%s" % folder]
+        args += ["-DAIDM_CUDA_TOOLKIT=%s" % folder, "-T", "%s,cuda=%s" % (CUDA_PLATFORM_TOOLSET, folder)]
     return args
 
 

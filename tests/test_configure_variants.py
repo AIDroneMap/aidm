@@ -7,6 +7,7 @@ import importlib.util
 import io
 import os
 from pathlib import Path
+import re
 import struct
 import subprocess
 import tempfile
@@ -367,6 +368,78 @@ class TestCudaToolkit(unittest.TestCase):
             configure.cuda_toolkit({"CUDA_PATH": self.folder}, runner=self.runner("", returncode=1))
 
 
+class TestCudaPlatformToolset(unittest.TestCase):
+    """A fake Visual Studio folder laid out as Visual Studio 2026 lays out
+    the MSVC v143 build tools next to its own v145."""
+
+    PROPS = os.path.join("MSBuild", "Microsoft", "VC", "v170", "Platforms", "x64", "PlatformToolsets",
+                         "v143", "Toolset.props")
+    VERSION_FILE = os.path.join("VC", "Auxiliary", "Build", "Microsoft.VCToolsVersion.v143.default.txt")
+    CL = os.path.join("VC", "Tools", "MSVC", "14.44.35207", "bin", "Hostx64", "x64", "cl.exe")
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.vs = os.path.join(self.tmp.name, "Microsoft Visual Studio", "18", "BuildTools")
+        for name, data in ((self.PROPS, "<Project />"), (self.VERSION_FILE, "14.44.35207\r\n"), (self.CL, ""),
+                           # The default toolset of Visual Studio 2026, which the check never takes.
+                           (os.path.join("MSBuild", "Microsoft", "VC", "v180", "Platforms", "x64",
+                                         "PlatformToolsets", "v145", "Toolset.props"), "<Project />"),
+                           (os.path.join("VC", "Auxiliary", "Build", "Microsoft.VCToolsVersion.v145.default.txt"),
+                            "14.52.37025\r\n"),
+                           (os.path.join("VC", "Tools", "MSVC", "14.52.37025", "bin", "Hostx64", "x64", "cl.exe"), "")):
+            self.write(name, data)
+
+    def write(self, name, data):
+        path = os.path.join(self.vs, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(data)
+
+    def test_returns_the_msvc_version_of_v143(self):
+        version, out = quietly(configure.cuda_platform_toolset, {"VSINSTALLDIR": self.vs + os.sep})
+        self.assertEqual(version, "14.44.35207")
+        self.assertIn("MSVC toolset v143: MSVC 14.44.35207", out)
+
+    def test_reads_vsinstalldir_in_any_case(self):
+        version, _out = quietly(configure.cuda_platform_toolset, {"VSInstallDir": self.vs})
+        self.assertEqual(version, "14.44.35207")
+
+    def test_no_developer_shell_stops(self):
+        with self.assertRaisesRegex(configure.DepsError, r"VSINSTALLDIR \(not set\) names no folder"):
+            configure.cuda_platform_toolset({})
+
+    def test_vsinstalldir_that_names_no_folder_stops(self):
+        missing = os.path.join(self.tmp.name, "missing")
+        with self.assertRaisesRegex(configure.DepsError, "names no folder. Run configure.py from a Visual Studio"):
+            configure.cuda_platform_toolset({"VSINSTALLDIR": missing})
+
+    def test_visual_studio_without_the_v143_msbuild_files_stops(self):
+        os.remove(os.path.join(self.vs, self.PROPS))
+        with self.assertRaises(configure.DepsError) as caught:
+            configure.cuda_platform_toolset({"VSINSTALLDIR": self.vs})
+        message = str(caught.exception)
+        self.assertIn("builds with the MSVC toolset v143, because nvcc of CUDA 12.9 refuses", message)
+        self.assertIn("has no %s" % self.PROPS, message)
+        self.assertIn("Microsoft.VisualStudio.Component.VC.14.44.17.14.x86.x64", message)
+
+    def test_visual_studio_without_the_v143_version_file_stops(self):
+        os.remove(os.path.join(self.vs, self.VERSION_FILE))
+        with self.assertRaisesRegex(configure.DepsError, "has no %s" % re.escape(self.VERSION_FILE)):
+            configure.cuda_platform_toolset({"VSINSTALLDIR": self.vs})
+
+    def test_visual_studio_without_the_v143_compiler_stops(self):
+        os.remove(os.path.join(self.vs, self.CL))
+        with self.assertRaisesRegex(configure.DepsError,
+                                    "names MSVC '14.44.35207', and .* has no %s" % re.escape(self.CL)):
+            configure.cuda_platform_toolset({"VSINSTALLDIR": self.vs})
+
+    def test_an_empty_version_file_stops(self):
+        self.write(self.VERSION_FILE, "\n")
+        with self.assertRaisesRegex(configure.DepsError, "names MSVC ''"):
+            configure.cuda_platform_toolset({"VSINSTALLDIR": self.vs})
+
+
 class TestVariantArguments(unittest.TestCase):
     def test_build_without_a_variant_is_cpu(self):
         args = configure.parse_args(["build"])
@@ -389,7 +462,11 @@ class TestVariantArguments(unittest.TestCase):
         self.assertEqual(configure.superbuild_variant_args("cuda", folder),
                          ["-DAIDM_WINDOWS_VARIANT=cuda",
                           "-DAIDM_CUDA_TOOLKIT=C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v12.9",
-                          "-T", "cuda=C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v12.9"])
+                          "-T", "v143,cuda=C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v12.9"])
+
+    def test_only_the_cuda_variant_names_a_toolset(self):
+        self.assertNotIn("-T", configure.superbuild_variant_args("cpu"))
+        self.assertNotIn("-T", configure.superbuild_variant_args("cpu", "C:/CUDA/v12.9"))
 
     def test_cuda_without_a_toolkit_stops(self):
         with self.assertRaisesRegex(configure.DepsError, "needs the folder of the CUDA toolkit"):
@@ -410,6 +487,23 @@ class TestVariantArguments(unittest.TestCase):
             quietly(configure.build_superbuild, "cmake", "4.4.5", os.path.join(folder, "build"), {},
                     runner=runner, configure_args=["-DAIDM_WINDOWS_VARIANT=cpu"])
         self.assertEqual(calls[2], ["cmake", "..", "-DAIDM_WINDOWS_VARIANT=cpu"])
+
+    def test_cuda_configure_command_selects_the_v143_toolset(self):
+        calls = []
+
+        def runner(cmd, **kwargs):
+            calls.append(cmd)
+            if cmd[1:] == ["--version"]:
+                return SimpleNamespace(returncode=0, stdout="cmake version 4.4.5\n", stderr="")
+            if cmd[1:] == ["--help"]:
+                return SimpleNamespace(returncode=0, stdout="* Visual Studio 18 2026 = Generates\n", stderr="")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        with tempfile.TemporaryDirectory() as folder:
+            quietly(configure.build_superbuild, "cmake", "4.4.5", os.path.join(folder, "build"), {},
+                    runner=runner, configure_args=configure.superbuild_variant_args("cuda", "C:/CUDA/v12.9"))
+        self.assertEqual(calls[2], ["cmake", "..", "-DAIDM_WINDOWS_VARIANT=cuda", "-DAIDM_CUDA_TOOLKIT=C:/CUDA/v12.9",
+                                    "-T", "v143,cuda=C:/CUDA/v12.9"])
 
 
 class TestBuildVariantMarker(unittest.TestCase):
