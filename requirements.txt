@@ -26,7 +26,7 @@ codem==0.26.1
 # Windows only. Python 3.12 has no distutils, and codem 0.26.1 imports
 # distutils.util. setuptools provides it, as python3-setuptools from
 # configure.sh does in the Linux images. The Linux images keep the Ubuntu
-# package. On Windows the pin is the newest setuptools with no open advisory.
+# package. On Windows 84.2.1 has no open advisory (checked 2026-12-09).
 setuptools==84.2.1 ; sys_platform == 'win32'
 matplotlib==3.10.3
 trimesh==4.7.1
