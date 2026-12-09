@@ -1666,6 +1666,7 @@ def write_archive(top, tar, runner=subprocess.run):
     # when tar and the hash have succeeded, so a failed repack leaves an
     # earlier archive and its .sha256 as they were.
     staging = tempfile.mkdtemp(prefix=".%s." % name, dir=dest)
+    keep_staging = False
     try:
         staged = os.path.join(staging, os.path.basename(archive))
         cmd = tar_command(tar, staged, dest, name)
@@ -1686,14 +1687,24 @@ def write_archive(top, tar, runner=subprocess.run):
         try:
             os.replace(staged, archive)
             os.replace(staged + ".sha256", archive + ".sha256")
-        except BaseException:
-            if earlier:
-                os.replace(backup, archive)
-            else:
-                safe_remove(archive)
+        except BaseException as placing:
+            try:
+                if earlier:
+                    os.replace(backup, archive)
+                else:
+                    safe_remove(archive)
+            except OSError as undoing:
+                if earlier:
+                    # The backup is the only copy of the earlier archive.
+                    keep_staging = True
+                    raise DepsError("%s could not be restored after %s (%s). "
+                                    "The earlier archive is kept at %s" % (archive, placing, undoing, backup)) from undoing
+                raise DepsError("%s could not be removed after %s (%s). "
+                                "It has no matching .sha256 file" % (archive, placing, undoing)) from undoing
             raise
     finally:
-        safe_remove(staging)
+        if not keep_staging:
+            safe_remove(staging)
     print("Wrote %s, SHA-256 %s" % (archive, digest))
     return archive
 

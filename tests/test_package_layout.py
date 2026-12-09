@@ -540,6 +540,31 @@ class TestArchive(unittest.TestCase):
             self.assertEqual(checksum.read_text(), "0" * 64 + "  aidm-0.3.0-windows-x64.tar.gz\n")
             self.assertEqual(sorted(os.listdir(top.parent)), sorted([archive.name, checksum.name, top.name]))
 
+    def test_a_failed_restore_keeps_the_earlier_archive_and_names_its_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            top = FakeBuild(tmp).lay_out("cpu")
+            archive = Path(top.parent, "aidm-0.3.0-windows-x64.tar.gz")
+            archive.write_bytes(b"the earlier archive")
+            checksum = Path(str(archive) + ".sha256")
+            real_replace = os.replace
+            backups = []
+
+            def replace(src, dst):
+                if str(dst) == str(checksum):
+                    raise OSError("the checksum is locked")
+                if str(dst) == str(archive) and os.path.basename(src) == "earlier.tar.gz":
+                    backups.append(src)
+                    raise OSError("the archive is locked")
+                return real_replace(src, dst)
+
+            with mock.patch.object(configure.os, "replace", replace):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    with self.assertRaises(configure.DepsError) as raised:
+                        configure.write_archive(str(top), "tar")
+            self.assertEqual(len(backups), 1)
+            self.assertIn("kept at %s" % backups[0], str(raised.exception))
+            self.assertEqual(Path(backups[0]).read_bytes(), b"the earlier archive")
+
     def test_a_failed_checksum_replace_on_a_first_write_leaves_no_archive(self):
         with tempfile.TemporaryDirectory() as tmp:
             top, archive, checksum = self.place_with_second_replace_failing(tmp, earlier=False)
