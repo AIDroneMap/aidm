@@ -508,6 +508,45 @@ class TestArchive(unittest.TestCase):
                 self.assertIn("aidm-0.3.0-windows-x64/engine/run.bat", t.getnames())
             self.assertEqual(sorted(p for p in os.listdir(top.parent) if p.startswith(".")), [])
 
+    def place_with_second_replace_failing(self, tmp, earlier):
+        """Run write_archive with a second os.replace that raises, after the
+        first one succeeded; return the archive's path."""
+        top = FakeBuild(tmp).lay_out("cpu")
+        archive = Path(top.parent, "aidm-0.3.0-windows-x64.tar.gz")
+        checksum = Path(str(archive) + ".sha256")
+        if earlier:
+            archive.write_bytes(b"the earlier archive")
+            checksum.write_text("0" * 64 + "  aidm-0.3.0-windows-x64.tar.gz\n")
+        real_replace = os.replace
+        calls = []
+
+        def replace(src, dst):
+            calls.append(dst)
+            if str(dst) == str(checksum):
+                raise OSError("the checksum is locked")
+            return real_replace(src, dst)
+
+        with mock.patch.object(configure.os, "replace", replace):
+            with contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaises(OSError):
+                    configure.write_archive(str(top), "tar")
+        self.assertIn(str(archive), [str(c) for c in calls])
+        return top, archive, checksum
+
+    def test_a_failed_checksum_replace_restores_the_earlier_pair(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            top, archive, checksum = self.place_with_second_replace_failing(tmp, earlier=True)
+            self.assertEqual(archive.read_bytes(), b"the earlier archive")
+            self.assertEqual(checksum.read_text(), "0" * 64 + "  aidm-0.3.0-windows-x64.tar.gz\n")
+            self.assertEqual(sorted(os.listdir(top.parent)), sorted([archive.name, checksum.name, top.name]))
+
+    def test_a_failed_checksum_replace_on_a_first_write_leaves_no_archive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            top, archive, checksum = self.place_with_second_replace_failing(tmp, earlier=False)
+            self.assertFalse(archive.exists())
+            self.assertFalse(checksum.exists())
+            self.assertEqual(os.listdir(top.parent), [top.name])
+
 
 class TestSqliteProbe(unittest.TestCase):
     """SQLITE_PROBE, which both check scripts carry, run with a stand-in for GDAL."""

@@ -1676,8 +1676,22 @@ def write_archive(top, tar, runner=subprocess.run):
         digest = sha256_of(staged)
         with open(staged + ".sha256", "w", encoding="utf-8", newline="\n") as f:
             f.write("%s  %s\n" % (digest, os.path.basename(archive)))
-        os.replace(staged, archive)
-        os.replace(staged + ".sha256", archive + ".sha256")
+        # Move an earlier archive aside first, so that a failure while the
+        # new pair is placed can put the earlier pair back. The .sha256
+        # replace is atomic, so a failure there leaves the earlier checksum.
+        backup = os.path.join(staging, "earlier.tar.gz")
+        earlier = os.path.lexists(archive)
+        if earlier:
+            os.replace(archive, backup)
+        try:
+            os.replace(staged, archive)
+            os.replace(staged + ".sha256", archive + ".sha256")
+        except BaseException:
+            if earlier:
+                os.replace(backup, archive)
+            else:
+                safe_remove(archive)
+            raise
     finally:
         safe_remove(staging)
     print("Wrote %s, SHA-256 %s" % (archive, digest))
