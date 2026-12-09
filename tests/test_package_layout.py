@@ -509,6 +509,45 @@ class TestArchive(unittest.TestCase):
             self.assertEqual(sorted(p for p in os.listdir(top.parent) if p.startswith(".")), [])
 
 
+class TestSqliteProbe(unittest.TestCase):
+    """SQLITE_PROBE, which both check scripts carry, run with a stand-in for GDAL."""
+
+    @staticmethod
+    def run_probe(gdal_sqlite):
+        import sqlite3
+        namespace = {"sqlite3": sqlite3, "sys": sys, "failures": []}
+        result = mock.Mock()
+        result.GetNextFeature.return_value.GetField.return_value = gdal_sqlite
+        ogr = SimpleNamespace(GetDriverByName=lambda name: SimpleNamespace(
+            CreateDataSource=lambda path: SimpleNamespace(ExecuteSQL=lambda sql: result,
+                                                          ReleaseResultSet=lambda r: None)))
+        osgeo = SimpleNamespace(gdal=SimpleNamespace(__version__="3.x"), ogr=ogr)
+        with mock.patch.dict(sys.modules, {"osgeo": osgeo, "osgeo.gdal": osgeo.gdal, "osgeo.ogr": ogr}):
+            with contextlib.redirect_stdout(io.StringIO()):
+                exec(configure.SQLITE_PROBE, namespace)
+        return namespace["failures"]
+
+    def test_passes_when_gdal_runs_the_same_sqlite(self):
+        import sqlite3
+        self.assertEqual(self.run_probe(sqlite3.sqlite_version), [])
+
+    def test_a_different_gdal_sqlite_fails(self):
+        failures = self.run_probe("0.0.1")
+        self.assertEqual(len(failures), 1)
+        self.assertIn("GDAL reports SQLite 0.0.1", failures[0])
+
+    def test_both_check_scripts_carry_it(self):
+        self.assertIn(configure.SQLITE_PROBE, configure.EMBEDDED_PYTHON_CHECK)
+        self.assertIn(configure.SQLITE_PROBE, configure.PACKAGE_CHECK)
+        self.assertNotIn("# SQLITE_PROBE", configure.PACKAGE_CHECK)
+        compile(configure.EMBEDDED_PYTHON_CHECK, "check.py", "exec")
+
+    def test_the_package_check_probes_after_pdal_and_osgeo_import(self):
+        script = configure.PACKAGE_CHECK
+        self.assertLess(script.index('for module in ("pdal", "osgeo.gdal"'), script.index("import sqlite3"))
+        self.assertLess(script.index("import sqlite3"), script.index(configure.SQLITE_PROBE))
+
+
 class TestCheckPackage(unittest.TestCase):
     def test_runs_the_check_through_win32env_then_run_bat(self):
         calls = []

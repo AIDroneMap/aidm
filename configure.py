@@ -681,12 +681,44 @@ def pip_source_command(python, site_packages, source_pins, path=SOURCE_PINS_FILE
     return cmd + ["-r", path]
 
 
+# The SQLite probe of EMBEDDED_PYTHON_CHECK and PACKAGE_CHECK: it needs sqlite3
+# imported, and the failures list. Opens a database with the stdlib sqlite3
+# and, when osgeo is loaded, compares its SQLite with the one GDAL reports.
+SQLITE_PROBE = r"""
+try:
+    with sqlite3.connect(":memory:") as connection:
+        connection.execute("CREATE TABLE t (x INTEGER)")
+        connection.execute("INSERT INTO t VALUES (17)")
+        if connection.execute("SELECT x FROM t").fetchone() != (17,):
+            failures.append("the stdlib sqlite3 did not read back what it wrote")
+    print("SQLite %s opened a database" % sqlite3.sqlite_version)
+except sqlite3.Error as e:
+    failures.append("the stdlib sqlite3 cannot open a database: %s" % e)
+
+# One process holds one SQLite: the version GDAL reports must be the one
+# the stdlib sqlite3 runs.
+if "osgeo" in sys.modules:
+    try:
+        from osgeo import gdal, ogr
+        database = ogr.GetDriverByName("SQLite").CreateDataSource(":memory:")
+        result = database.ExecuteSQL("SELECT sqlite_version()")
+        gdal_sqlite = result.GetNextFeature().GetField(0)
+        database.ReleaseResultSet(result)
+        database = None
+        print("GDAL %s reports SQLite %s" % (gdal.__version__, gdal_sqlite))
+        if gdal_sqlite != sqlite3.sqlite_version:
+            failures.append("GDAL reports SQLite %s, the stdlib sqlite3 runs %s"
+                            % (gdal_sqlite, sqlite3.sqlite_version))
+    except Exception as e:
+        failures.append("GDAL cannot report its SQLite version: %s: %s" % (type(e).__name__, e))
+"""
+
 # Runs in the package's Python, which loads the export's DLLs, so it runs
 # with the minimal PATH. Its one argument is a JSON object: the Python
 # version it must be, its site-packages, the pins of requirements.txt, the
 # modules to import and the sqlite3.dll it must load. Prints one line per
 # pin and exits 1 with an Error line for each failure.
-EMBEDDED_PYTHON_CHECK = r"""
+_EMBEDDED_PYTHON_CHECK = r"""
 import importlib
 import importlib.metadata
 import json
@@ -731,32 +763,7 @@ for module in args["imports"]:
     except Exception as e:
         failures.append("import %s failed: %s: %s" % (module, type(e).__name__, e))
 
-try:
-    with sqlite3.connect(":memory:") as connection:
-        connection.execute("CREATE TABLE t (x INTEGER)")
-        connection.execute("INSERT INTO t VALUES (17)")
-        if connection.execute("SELECT x FROM t").fetchone() != (17,):
-            failures.append("the stdlib sqlite3 did not read back what it wrote")
-    print("SQLite %s opened a database" % sqlite3.sqlite_version)
-except sqlite3.Error as e:
-    failures.append("the stdlib sqlite3 cannot open a database: %s" % e)
-
-# One process holds one SQLite: the version GDAL reports must be the one
-# the stdlib sqlite3 runs.
-if "osgeo" in sys.modules:
-    try:
-        from osgeo import gdal, ogr
-        database = ogr.GetDriverByName("SQLite").CreateDataSource(":memory:")
-        result = database.ExecuteSQL("SELECT sqlite_version()")
-        gdal_sqlite = result.GetNextFeature().GetField(0)
-        database.ReleaseResultSet(result)
-        database = None
-        print("GDAL %s reports SQLite %s" % (gdal.__version__, gdal_sqlite))
-        if gdal_sqlite != sqlite3.sqlite_version:
-            failures.append("GDAL reports SQLite %s, the stdlib sqlite3 runs %s"
-                            % (gdal_sqlite, sqlite3.sqlite_version))
-    except Exception as e:
-        failures.append("GDAL cannot report its SQLite version: %s: %s" % (type(e).__name__, e))
+# SQLITE_PROBE
 
 if sys.platform == "win32":
     import ctypes
@@ -777,6 +784,7 @@ for failure in failures:
     print("Error: %s" % failure)
 sys.exit(1 if failures else 0)
 """
+EMBEDDED_PYTHON_CHECK = _EMBEDDED_PYTHON_CHECK.replace("# SQLITE_PROBE\n", SQLITE_PROBE, 1)
 
 # Modules the check imports in the package's Python: numpy is the compiled
 # wheel most of the engine loads, osgeo the GDAL wheel of the deps release,
@@ -1753,6 +1761,11 @@ for module in ("pdal", "osgeo.gdal", "cv2", "numpy", "modules.context", "opensfm
     except Exception as e:
         failures.append("import %s failed: %s: %s" % (module, type(e).__name__, e))
 
+# The stdlib sqlite3 comes after pdal and osgeo: the process must hold one
+# SQLite, and GDAL must report the version the stdlib runs.
+import sqlite3
+# SQLITE_PROBE
+
 # Python processes the engine starts, through the engine's own runner.
 try:
     from modules import context, system
@@ -1797,8 +1810,9 @@ for failure in failures:
     print("Error: %s" % failure)
 sys.exit(1 if failures else 0)
 """
-PACKAGE_CHECK = _PACKAGE_CHECK.replace("failures = []\n",
-                                       "failures = []\n\n\n" + inspect.getsource(loaded_from_outside) + "\n\n", 1)
+PACKAGE_CHECK = (_PACKAGE_CHECK
+                 .replace("failures = []\n", "failures = []\n\n\n" + inspect.getsource(loaded_from_outside) + "\n\n", 1)
+                 .replace("# SQLITE_PROBE\n", SQLITE_PROBE, 1))
 
 
 def check_package(top, env, build=ROOT, runner=subprocess.run):
