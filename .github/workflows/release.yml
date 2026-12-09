@@ -53,6 +53,15 @@
 # fails when the smoke test fails. The job has continue-on-error and no job
 # needs it, so its result never decides the run: the Linux jobs stay the
 # verdict. Nightly and tag runs never run it.
+# The same dry run also runs windows-x64-cuda (issue #126), under the same
+# gate and with continue-on-error too. On its own hosted Windows runner it
+# installs the MSVC v143 build tools and the pinned CUDA 12.9.1 toolkit, runs
+# configure.py build cuda and configure.py package cuda, and runs the start
+# mode of scripts/windows-smoke-test.py on the unpacked archive: the task API
+# answers with the engine version and the engine finds no CUDA driver. It
+# never runs the pipeline. It uploads dist/aidm-<version>-windows-x64-cuda.tar.gz
+# and its .sha256 file as the artifact windows-x64-cuda-package for 7 days,
+# and its logs as windows-x64-cuda-build-log.
 #
 # Every run, in every mode, runs the golden comparison in the three build
 # jobs after the smoke test: the tested image from the pinned golden input,
@@ -95,7 +104,7 @@ on:
         type: boolean
         default: false
       windows:
-        description: Dry runs only. Also run the Windows probe, windows-x64, which builds the SuperBuild with MSVC. Its result does not decide the run.
+        description: Dry runs only. Also run the Windows jobs, windows-x64 and windows-x64-cuda, which build and package the engine with MSVC. Their results do not decide the run.
         type: boolean
         default: false
       nightly:
@@ -665,6 +674,186 @@ jobs:
           path: |
             dist/aidm-*-windows-x64.tar.gz
             dist/aidm-*-windows-x64.tar.gz.sha256
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Disk usage
+        if: always()
+        run: Get-PSDrive -PSProvider FileSystem | Format-Table -AutoSize Name, Root, @{n = 'UsedGB'; e = { [math]::Round($_.Used / 1GB, 1) } }, @{n = 'FreeGB'; e = { [math]::Round($_.Free / 1GB, 1) } }
+
+  # The CUDA engine package, on dry runs with windows=true only. See the
+  # comment at the top. It runs next to windows-x64 on its own runner.
+  windows-x64-cuda:
+    name: windows-x64-cuda
+    needs: check
+    if: ${{ !cancelled() && needs.check.result == 'success' && inputs.windows && needs.check.outputs.mode == 'dry-run' }}
+    # Runner images are pinned on purpose. Moving to a new image is its own PR, with a full dry run.
+    runs-on: windows-2025
+    # The longest a job may run on a hosted runner. The step limits below
+    # add up to 340 minutes, so the logs are still uploaded.
+    timeout-minutes: 360
+    # A failed job does not fail the run, and no job needs this one.
+    continue-on-error: true
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.check.outputs.ref }}
+          persist-credentials: false
+
+      # nvcc of CUDA 12.9 refuses the MSVC of the toolset v145, the default
+      # of the runner's Visual Studio 2026, so the cuda variant builds with
+      # the toolset v143 (configure.py, CUDA_PLATFORM_TOOLSET). This adds its
+      # build tools to the Visual Studio that the build step enters, under
+      # the component ID that configure.py names, then checks the two files
+      # that configure.py reads for v143.
+      - name: Install the MSVC v143 build tools
+        timeout-minutes: 20
+        run: |
+          $component = 'Microsoft.VisualStudio.Component.VC.14.44.17.14.x86.x64'
+          $vswhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
+          $installation = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if ($LASTEXITCODE -ne 0 -or -not $installation) { throw 'Cannot find the Visual Studio C++ developer environment.' }
+          $installer = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vs_installer.exe"
+          $arguments = 'modify', '--installPath', "`"$installation`"", '--add', $component, '--quiet', '--norestart', '--nocache'
+          $process = Start-Process -FilePath $installer -ArgumentList $arguments -Wait -PassThru
+          # 3010: installed, a restart is pending. The build tools work without it.
+          if ($process.ExitCode -notin 0, 3010) { throw "vs_installer.exe modify exited with $($process.ExitCode)." }
+          $props = "$installation/MSBuild/Microsoft/VC/v170/Platforms/x64/PlatformToolsets/v143/Toolset.props"
+          $versionFile = "$installation/VC/Auxiliary/Build/Microsoft.VCToolsVersion.v143.default.txt"
+          foreach ($file in $props, $versionFile) {
+            if (-not (Test-Path -PathType Leaf $file)) { throw "$component did not install $file." }
+          }
+          Write-Output "MSVC toolset v143: MSVC $((Get-Content -Raw $versionFile).Trim()) in $installation"
+
+      # The network installer is pinned by URL and SHA-256 and checked before
+      # it runs. It installs only the subpackages the build needs: the
+      # compiler, the runtime with cuda.h and cuda_runtime.h, cuRAND for
+      # curand_kernel.h in OpenMVS, Thrust for the CCCL headers that the
+      # CUDA headers include, and the toolkit's own MSBuild files, which the
+      # toolset cuda=<toolkit> reads. It installs no driver, so the start
+      # check below finds none. The installer sets CUDA_PATH for the
+      # machine; later steps get it through GITHUB_ENV.
+      - name: Install the CUDA 12.9.1 toolkit
+        timeout-minutes: 20
+        run: |
+          $url = 'https://developer.download.nvidia.com/compute/cuda/12.9.1/network_installers/cuda_12.9.1_windows_network.exe'
+          $sha256 = 'de45c336ab4e9825018b546357dc9de5ded9f89c4f5200ef52b8eeac3b1b4072'
+          $installer = Join-Path $env:RUNNER_TEMP 'cuda_12.9.1_windows_network.exe'
+          Invoke-WebRequest -Uri $url -OutFile $installer
+          $actual = (Get-FileHash -Algorithm SHA256 $installer).Hash.ToLower()
+          if ($actual -ne $sha256) { throw "The CUDA installer hashes to $actual, not to the pin $sha256." }
+          $packages = 'nvcc_12.9', 'cudart_12.9', 'curand_12.9', 'curand_dev_12.9', 'thrust_12.9', 'visual_studio_integration_12.9'
+          $process = Start-Process -FilePath $installer -ArgumentList (@('-s') + $packages + @('-n')) -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "The CUDA installer exited with $($process.ExitCode)." }
+          $cuda = [Environment]::GetEnvironmentVariable('CUDA_PATH', 'Machine')
+          if (-not $cuda -or -not (Test-Path -PathType Container $cuda)) { throw "The CUDA installer set CUDA_PATH to '$cuda', which names no folder." }
+          $required = 'bin/nvcc.exe', 'include/cuda.h', 'include/cuda_runtime.h', 'include/curand_kernel.h',
+            'lib/x64/cudart.lib', 'lib/x64/cudart_static.lib', 'lib/x64/cuda.lib',
+            'extras/visual_studio_integration/MSBuildExtensions/CUDA 12.9.props'
+          foreach ($file in $required) {
+            if (-not (Test-Path -PathType Leaf (Join-Path $cuda $file))) { throw "$cuda has no $file." }
+          }
+          & (Join-Path $cuda 'bin/nvcc.exe') --version
+          if ($LASTEXITCODE -ne 0) { throw 'nvcc --version failed.' }
+          "CUDA_PATH=$cuda" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+
+      - name: Download and check the deps assets
+        run: |
+          Write-Output "python: $((Get-Command python).Source)"
+          python --version
+          python -c "import configure; configure.fetch_pinned_assets(configure.load_pin())"
+          if ($LASTEXITCODE -ne 0) { throw 'Downloading or checking the deps assets failed.' }
+
+      # As in windows-x64, with the variant cuda. configure.py checks the
+      # toolset v143 in this Visual Studio and the toolkit in CUDA_PATH
+      # before the downloads, and after the build checks that the tools
+      # import CUDA and that the install folder holds the CUDA runtime DLLs
+      # they import.
+      - name: Build the SuperBuild with configure.py
+        id: build
+        timeout-minutes: 270
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
+          $installation = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if ($LASTEXITCODE -ne 0 -or -not $installation) { throw 'Cannot find the Visual Studio C++ developer environment.' }
+          $version = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationVersion
+          Write-Output "Visual Studio $version in $installation"
+          Import-Module "$installation/Common7/Tools/Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $installation -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          cmd /c "python configure.py build cuda 2>&1" | Tee-Object -FilePath windows-x64-cuda-build.log
+          if ($LASTEXITCODE -ne 0) { throw "configure.py build cuda exited with $LASTEXITCODE." }
+
+      # As in windows-x64, with the variant cuda.
+      - name: Package the engine with configure.py
+        id: package
+        timeout-minutes: 20
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
+          $installation = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if ($LASTEXITCODE -ne 0 -or -not $installation) { throw 'Cannot find the Visual Studio C++ developer environment.' }
+          Import-Module "$installation/Common7/Tools/Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $installation -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          cmd /c "python configure.py package cuda 2>&1" | Tee-Object -FilePath windows-x64-cuda-package.log
+          if ($LASTEXITCODE -ne 0) { throw "configure.py package cuda exited with $LASTEXITCODE." }
+          $version = (Get-Content -Raw VERSION).Trim()
+          $archive = "dist/aidm-$version-windows-x64-cuda.tar.gz"
+          foreach ($file in $archive, "$archive.sha256") {
+            if (-not (Test-Path -PathType Leaf $file)) { throw "configure.py package cuda did not write $file." }
+          }
+          $expected = (Get-Content -TotalCount 1 "$archive.sha256").Split(' ')[0]
+          $actual = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLower()
+          if ($expected -ne $actual) { throw "$archive.sha256 holds $expected, the archive hashes to $actual." }
+          $size = [math]::Round((Get-Item $archive).Length / 1MB, 1)
+          "## windows-x64-cuda package`n`n$(Split-Path -Leaf $archive), $size MB, SHA-256 $actual`n" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+
+      # Unpacks the archive outside the checkout and runs the start mode of
+      # the smoke test on it, with pyodm at the version requirements.txt
+      # pins: the task API must answer with the package's engine version,
+      # and the engine's GPU detection must report "No CUDA drivers
+      # detected", as the runner has no NVIDIA driver. It never runs the
+      # pipeline. The output goes into the build log artifact.
+      - name: Check that the package starts
+        id: start
+        timeout-minutes: 10
+        run: |
+          $pin = (Select-String -Path requirements.txt -Pattern '^pyodm==\S+$').Line
+          if (-not $pin) { throw 'requirements.txt pins no pyodm version.' }
+          python -m pip install --disable-pip-version-check $pin
+          if ($LASTEXITCODE -ne 0) { throw "pip install $pin failed." }
+          $version = (Get-Content -Raw VERSION).Trim()
+          $unpacked = Join-Path $env:RUNNER_TEMP 'windows-x64-cuda-package'
+          New-Item -ItemType Directory -Force $unpacked | Out-Null
+          & "$env:SystemRoot/System32/tar.exe" -xzf "dist/aidm-$version-windows-x64-cuda.tar.gz" -C $unpacked
+          if ($LASTEXITCODE -ne 0) { throw "tar exited with $LASTEXITCODE." }
+          cmd /c "python scripts/windows-smoke-test.py `"$unpacked/aidm-$version-windows-x64-cuda`" start 2>&1" | Tee-Object -FilePath windows-x64-cuda-start.log
+          if ($LASTEXITCODE -ne 0) { throw "The start check exited with $LASTEXITCODE." }
+
+      - name: Upload the build log
+        if: always() && steps.build.outcome != 'skipped'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-x64-cuda-build-log
+          path: |
+            windows-x64-cuda-build.log
+            windows-x64-cuda-package.log
+            windows-x64-cuda-start.log
+          if-no-files-found: error
+
+      # The package is uploaded when it was written, even if the start check
+      # failed, so the maintainer can run it on a machine with a GPU.
+      - name: Upload the package
+        if: always() && steps.package.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-x64-cuda-package
+          path: |
+            dist/aidm-*-windows-x64-cuda.tar.gz
+            dist/aidm-*-windows-x64-cuda.tar.gz.sha256
           compression-level: 0
           retention-days: 7
           if-no-files-found: error

@@ -10,9 +10,12 @@ if(WIN32)
   # on whenever it finds a toolkit, so the cpu variant turns it off. The
   # cuda variant requires the toolkit, for GPU feature matching. This
   # configure step is a command of its own, so it does not take the toolset
-  # of the SuperBuild: it gets it here.
+  # or the Visual Studio instance of the SuperBuild: it gets both here.
   if(AIDM_WINDOWS_VARIANT STREQUAL "cuda")
     set(_opensfm_gpu_args -T "${CMAKE_GENERATOR_TOOLSET}" -DOPENSFM_USE_CUDA=ON ${AIDM_CUDA_ARGS})
+    if(CMAKE_GENERATOR_INSTANCE)
+      list(APPEND _opensfm_gpu_args "-DCMAKE_GENERATOR_INSTANCE=${CMAKE_GENERATOR_INSTANCE}")
+    endif()
   else()
     set(_opensfm_gpu_args -DOPENSFM_USE_CUDA=OFF)
   endif()
