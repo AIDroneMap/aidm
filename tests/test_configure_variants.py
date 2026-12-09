@@ -13,6 +13,7 @@ import subprocess
 import tempfile
 from types import SimpleNamespace
 import unittest
+import unittest.mock
 
 ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("aidm_configure_variants", ROOT / "configure.py")
@@ -396,14 +397,32 @@ class TestCudaPlatformToolset(unittest.TestCase):
         with open(path, "w", encoding="utf-8") as f:
             f.write(data)
 
-    def test_returns_the_msvc_version_of_v143(self):
-        version, out = quietly(configure.cuda_platform_toolset, {"VSINSTALLDIR": self.vs + os.sep})
-        self.assertEqual(version, "14.44.35207")
+    def test_returns_the_visual_studio_folder_that_holds_v143(self):
+        vs, out = quietly(configure.cuda_platform_toolset, {"VSINSTALLDIR": self.vs + os.sep})
+        self.assertEqual(vs, self.vs + os.sep)
         self.assertIn("MSVC toolset v143: MSVC 14.44.35207", out)
 
     def test_reads_vsinstalldir_in_any_case(self):
-        version, _out = quietly(configure.cuda_platform_toolset, {"VSInstallDir": self.vs})
-        self.assertEqual(version, "14.44.35207")
+        vs, _out = quietly(configure.cuda_platform_toolset, {"VSInstallDir": self.vs})
+        self.assertEqual(vs, self.vs)
+
+    def test_cmake_generator_instance_wins_over_vsinstalldir(self):
+        other = os.path.join(self.tmp.name, "other")
+        os.makedirs(other)
+        vs, _out = quietly(configure.cuda_platform_toolset,
+                           {"VSINSTALLDIR": other, "Cmake_Generator_Instance": self.vs})
+        self.assertEqual(vs, self.vs)
+
+    def test_cmake_generator_instance_without_v143_stops_although_vsinstalldir_has_it(self):
+        other = os.path.join(self.tmp.name, "other")
+        os.makedirs(other)
+        with self.assertRaisesRegex(configure.DepsError, "has no .*Toolset.props"):
+            configure.cuda_platform_toolset({"VSINSTALLDIR": self.vs, "CMAKE_GENERATOR_INSTANCE": other})
+
+    def test_cmake_generator_instance_that_names_no_folder_stops(self):
+        missing = os.path.join(self.tmp.name, "missing")
+        with self.assertRaisesRegex(configure.DepsError, r"CMAKE_GENERATOR_INSTANCE \(.*missing\) names no folder"):
+            configure.cuda_platform_toolset({"VSINSTALLDIR": self.vs, "CMAKE_GENERATOR_INSTANCE": missing})
 
     def test_no_developer_shell_stops(self):
         with self.assertRaisesRegex(configure.DepsError, r"VSINSTALLDIR \(not set\) names no folder"):
@@ -457,20 +476,31 @@ class TestVariantArguments(unittest.TestCase):
     def test_cpu_configure_args(self):
         self.assertEqual(configure.superbuild_variant_args("cpu"), ["-DAIDM_WINDOWS_VARIANT=cpu"])
 
-    def test_cuda_configure_args_name_the_toolkit_and_the_toolset(self):
+    def test_cuda_configure_args_name_the_toolkit_the_instance_and_the_toolset(self):
         folder = "C:\\Program Files\\NVIDIA GPU Computing Toolkit\\CUDA\\v12.9\\"
-        self.assertEqual(configure.superbuild_variant_args("cuda", folder),
+        instance = "C:\\Program Files\\Microsoft Visual Studio\\18\\Community\\"
+        self.assertEqual(configure.superbuild_variant_args("cuda", folder, instance),
                          ["-DAIDM_WINDOWS_VARIANT=cuda",
                           "-DAIDM_CUDA_TOOLKIT=C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v12.9",
+                          "-DCMAKE_GENERATOR_INSTANCE=C:/Program Files/Microsoft Visual Studio/18/Community",
                           "-T", "v143,cuda=C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v12.9"])
 
     def test_only_the_cuda_variant_names_a_toolset(self):
         self.assertNotIn("-T", configure.superbuild_variant_args("cpu"))
-        self.assertNotIn("-T", configure.superbuild_variant_args("cpu", "C:/CUDA/v12.9"))
+        self.assertNotIn("-T", configure.superbuild_variant_args("cpu", "C:/CUDA/v12.9", "C:/VS"))
+
+    def test_only_the_cuda_variant_names_an_instance(self):
+        for args in (configure.superbuild_variant_args("cpu"),
+                     configure.superbuild_variant_args("cpu", "C:/CUDA/v12.9", "C:/VS")):
+            self.assertEqual(args, ["-DAIDM_WINDOWS_VARIANT=cpu"])
 
     def test_cuda_without_a_toolkit_stops(self):
         with self.assertRaisesRegex(configure.DepsError, "needs the folder of the CUDA toolkit"):
             configure.superbuild_variant_args("cuda")
+
+    def test_cuda_without_a_visual_studio_stops(self):
+        with self.assertRaisesRegex(configure.DepsError, "needs the folder of the Visual Studio"):
+            configure.superbuild_variant_args("cuda", "C:/CUDA/v12.9")
 
     def test_configure_command_carries_the_variant(self):
         calls = []
@@ -501,9 +531,10 @@ class TestVariantArguments(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as folder:
             quietly(configure.build_superbuild, "cmake", "4.4.5", os.path.join(folder, "build"), {},
-                    runner=runner, configure_args=configure.superbuild_variant_args("cuda", "C:/CUDA/v12.9"))
+                    runner=runner,
+                    configure_args=configure.superbuild_variant_args("cuda", "C:/CUDA/v12.9", "C:/VS/18"))
         self.assertEqual(calls[2], ["cmake", "..", "-DAIDM_WINDOWS_VARIANT=cuda", "-DAIDM_CUDA_TOOLKIT=C:/CUDA/v12.9",
-                                    "-T", "v143,cuda=C:/CUDA/v12.9"])
+                                    "-DCMAKE_GENERATOR_INSTANCE=C:/VS/18", "-T", "v143,cuda=C:/CUDA/v12.9"])
 
 
 class TestBuildVariantMarker(unittest.TestCase):
@@ -529,6 +560,85 @@ class TestBuildVariantMarker(unittest.TestCase):
         os.makedirs(self.build_dir)
         with self.assertRaisesRegex(configure.DepsError, "holds a build of no recorded variant"):
             configure.check_build_variant(self.build_dir, "cpu")
+
+
+class TestCudaBuildEntry(unittest.TestCase):
+    """configure.build("cuda") on a fake source tree. Every case stops before
+    the downloads, so none needs the network, a pin or a toolkit."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = os.path.join(self.tmp.name, "aidm")
+        self.build_dir = os.path.join(self.root, "SuperBuild", "build")
+        root = unittest.mock.patch.object(configure, "ROOT", self.root)
+        root.start()
+        self.addCleanup(root.stop)
+        # An environment of its own, so the machine's Visual Studio never counts.
+        env = unittest.mock.patch.dict(os.environ, {}, clear=True)
+        env.start()
+        self.addCleanup(env.stop)
+        configure.record_build_variant(self.build_dir, "cuda")
+
+    def write_cache(self, *lines):
+        with open(os.path.join(self.build_dir, "CMakeCache.txt"), "w", encoding="utf-8") as f:
+            f.write("\n".join(("# This is the CMakeCache file.",) + lines) + "\n")
+
+    def visual_studio(self, name, with_v143):
+        vs = os.path.join(self.tmp.name, name)
+        if with_v143:
+            for rel, data in ((TestCudaPlatformToolset.PROPS, "<Project />"),
+                              (TestCudaPlatformToolset.VERSION_FILE, "14.44.35207\n"),
+                              (TestCudaPlatformToolset.CL, "")):
+                path = os.path.join(vs, rel)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(data)
+        else:
+            os.makedirs(vs)
+        return vs
+
+    def test_a_legacy_cuda_cache_stops_before_the_downloads(self):
+        self.write_cache("CMAKE_GENERATOR:INTERNAL=Visual Studio 18 2026",
+                         "CMAKE_GENERATOR_TOOLSET:INTERNAL=cuda=C:/CUDA/v12.9")
+        with self.assertRaisesRegex(configure.DepsError, "was configured with the toolset 'cuda=C:/CUDA/v12.9', "
+                                                         "not v143. Run python configure.py clean first"):
+            quietly(configure.build, "cuda")
+
+    def test_a_legacy_cuda_cache_with_an_install_folder_stops_too(self):
+        os.makedirs(os.path.join(self.root, "SuperBuild", "install"))
+        self.write_cache("CMAKE_GENERATOR_TOOLSET:INTERNAL=cuda=C:/CUDA/v12.9")
+        with self.assertRaisesRegex(configure.DepsError, "not v143. Run python configure.py clean first"):
+            quietly(configure.build, "cuda")
+
+    def test_a_cache_without_a_toolset_stops(self):
+        self.write_cache("CMAKE_GENERATOR:INTERNAL=Visual Studio 18 2026")
+        with self.assertRaisesRegex(configure.DepsError, "configured with the toolset none, not v143"):
+            quietly(configure.build, "cuda")
+
+    def test_a_v143_cache_passes_the_check(self):
+        self.write_cache("CMAKE_GENERATOR_TOOLSET:INTERNAL=v143,cuda=C:/CUDA/v12.9")
+        configure.check_build_toolset(self.build_dir)
+
+    def test_a_build_folder_with_no_cache_passes_the_check(self):
+        configure.check_build_toolset(self.build_dir)
+
+    def test_the_generator_instance_without_v143_stops_although_the_developer_shell_has_it(self):
+        os.environ["VSINSTALLDIR"] = self.visual_studio("shell", with_v143=True)
+        os.environ["CMAKE_GENERATOR_INSTANCE"] = self.visual_studio("other", with_v143=False)
+        with self.assertRaisesRegex(configure.DepsError, "other has no .*Toolset.props"):
+            quietly(configure.build, "cuda")
+
+    def test_the_generator_instance_names_no_folder_stops(self):
+        os.environ["VSINSTALLDIR"] = self.visual_studio("shell", with_v143=True)
+        os.environ["CMAKE_GENERATOR_INSTANCE"] = os.path.join(self.tmp.name, "missing")
+        with self.assertRaisesRegex(configure.DepsError, "CMAKE_GENERATOR_INSTANCE .* names no folder"):
+            quietly(configure.build, "cuda")
+
+    def test_a_developer_shell_without_v143_stops(self):
+        os.environ["VSINSTALLDIR"] = self.visual_studio("shell", with_v143=False)
+        with self.assertRaisesRegex(configure.DepsError, "shell has no .*Toolset.props"):
+            quietly(configure.build, "cuda")
 
 
 if __name__ == "__main__":

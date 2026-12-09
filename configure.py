@@ -928,10 +928,12 @@ def build(variant=DEFAULT_VARIANT):
     build_dir = os.path.join(ROOT, "SuperBuild", "build")
     check_build_variant(build_dir, variant)
     cuda_folder = None
+    vs_instance = None
     if variant == "cuda":
+        check_build_toolset(build_dir)
+        vs_instance = cuda_platform_toolset(os.environ)
         cuda_folder = cuda_toolkit(os.environ)
-        cuda_platform_toolset(os.environ)
-    configure_args = superbuild_variant_args(variant, cuda_folder)
+    configure_args = superbuild_variant_args(variant, cuda_folder, vs_instance)
 
     pin = load_pin()
     assets = fetch_pinned_assets(pin)
@@ -1095,19 +1097,23 @@ def cuda_toolkit(env, runner=subprocess.run):
 
 
 def cuda_platform_toolset(env):
-    """Return the MSVC version of the toolset CUDA_PLATFORM_TOOLSET, or raise DepsError.
+    """Return the Visual Studio folder that holds the toolset CUDA_PLATFORM_TOOLSET, or raise DepsError.
 
-    VSINSTALLDIR names the Visual Studio of the developer shell. MSBuild
-    builds with the toolset only when that Visual Studio holds its MSBuild
-    files, the file that names its MSVC version, and the x64 compiler of
-    that MSVC. Visual Studio 2022 and 2026 keep them in the same places.
+    The folder is CMAKE_GENERATOR_INSTANCE when it is set, which CMake
+    honors, and else VSINSTALLDIR, the Visual Studio of the developer
+    shell. MSBuild builds with the toolset only when that Visual Studio
+    holds its MSBuild files, the file that names its MSVC version, and the
+    x64 compiler of that MSVC. Visual Studio 2022 and 2026 keep them in
+    the same places. The build passes the folder to CMake as the generator
+    instance, so CMake builds in the Visual Studio this check read.
     """
     by_name = {key.upper(): value for key, value in env.items()}
-    vs = by_name.get("VSINSTALLDIR", "")
+    variable = "CMAKE_GENERATOR_INSTANCE" if by_name.get("CMAKE_GENERATOR_INSTANCE") else "VSINSTALLDIR"
+    vs = by_name.get(variable, "")
     if not vs or not os.path.isdir(vs):
-        raise DepsError("The cuda variant needs a Visual Studio with the MSVC toolset %s, and VSINSTALLDIR (%s) "
+        raise DepsError("The cuda variant needs a Visual Studio with the MSVC toolset %s, and %s (%s) "
                         "names no folder. Run configure.py from a Visual Studio developer shell."
-                        % (CUDA_PLATFORM_TOOLSET, vs or "not set"))
+                        % (CUDA_PLATFORM_TOOLSET, variable, vs or "not set"))
     why = ("The cuda variant builds with the MSVC toolset %s, because nvcc of CUDA %s refuses the MSVC "
            "of the toolset v145." % (CUDA_PLATFORM_TOOLSET, CUDA_RELEASE))
     install = ("Install the MSVC %s build tools into that Visual Studio: in Visual Studio 2026 they are "
@@ -1126,15 +1132,16 @@ def cuda_platform_toolset(env):
         raise DepsError("%s %s names MSVC %r, and %s has no %s. %s"
                         % (why, version_file, version, vs, os.path.relpath(cl, vs), install))
     print("MSVC toolset %s: MSVC %s in %s" % (CUDA_PLATFORM_TOOLSET, version, vs))
-    return version
+    return vs
 
 
-def superbuild_variant_args(variant, cuda_folder=None):
+def superbuild_variant_args(variant, cuda_folder=None, vs_instance=None):
     """The arguments of the SuperBuild's configure command for variant.
 
-    The cuda variant also names the toolkit and selects the toolset
+    The cuda variant also names the toolkit, selects the toolset
     CUDA_PLATFORM_TOOLSET,cuda=<toolkit>, which the external projects of
-    the SuperBuild take on.
+    the SuperBuild take on, and names the Visual Studio folder that holds
+    the toolset as the generator instance, so CMake picks no other one.
     """
     if variant not in VARIANTS:
         raise DepsError("Unknown variant %r: expected %s" % (variant, " or ".join(VARIANTS)))
@@ -1142,8 +1149,13 @@ def superbuild_variant_args(variant, cuda_folder=None):
     if variant == "cuda":
         if not cuda_folder:
             raise DepsError("The cuda variant needs the folder of the CUDA toolkit")
+        if not vs_instance:
+            raise DepsError("The cuda variant needs the folder of the Visual Studio with the toolset %s"
+                            % CUDA_PLATFORM_TOOLSET)
         folder = cuda_folder.replace("\\", "/").rstrip("/")
-        args += ["-DAIDM_CUDA_TOOLKIT=%s" % folder, "-T", "%s,cuda=%s" % (CUDA_PLATFORM_TOOLSET, folder)]
+        instance = vs_instance.replace("\\", "/").rstrip("/")
+        args += ["-DAIDM_CUDA_TOOLKIT=%s" % folder, "-DCMAKE_GENERATOR_INSTANCE=%s" % instance,
+                 "-T", "%s,cuda=%s" % (CUDA_PLATFORM_TOOLSET, folder)]
     return args
 
 
@@ -1163,6 +1175,29 @@ def check_build_variant(build_dir, variant):
     if built != variant:
         raise DepsError("%s holds a build of %s, not of the %s variant. Run python configure.py clean first."
                         % (build_dir, "the %s variant" % built if built else "no recorded variant", variant))
+
+
+def check_build_toolset(build_dir):
+    """Stop when a cuda build folder was configured without the toolset CUDA_PLATFORM_TOOLSET.
+
+    CMake keeps the toolset in CMakeCache.txt and takes the one of the
+    first configure for good. A cache of the toolset cuda=<toolkit>, from
+    before the cuda variant selected v143, would build with the default
+    toolset, which nvcc refuses. The check runs before the downloads and
+    before superbuild_needed can skip the configure step.
+    """
+    cache = os.path.join(build_dir, "CMakeCache.txt")
+    if not os.path.isfile(cache):
+        return
+    toolset = ""
+    with open(cache, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            match = re.match(r"CMAKE_GENERATOR_TOOLSET(?::\w+)?=(.*)$", line.strip())
+            if match:
+                toolset = match.group(1)
+    if CUDA_PLATFORM_TOOLSET not in [part.strip().lower() for part in toolset.split(",")]:
+        raise DepsError("%s was configured with the toolset %s, not %s. Run python configure.py clean first."
+                        % (cache, repr(toolset) if toolset else "none", CUDA_PLATFORM_TOOLSET))
 
 
 def record_build_variant(build_dir, variant):
