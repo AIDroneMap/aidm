@@ -41,7 +41,11 @@
 # It runs configure.py build on a hosted Windows runner, which builds the
 # SuperBuild with MSVC from the pinned deps release, then lists the tools
 # that built and the first one that failed, and uploads the build log as the
-# artifact windows-x64-build-log. Its log is read, not fixed. The job has
+# artifact windows-x64-build-log. Its log is read, not fixed. When the build
+# succeeds, the job also runs configure.py package, which lays out the CPU
+# engine package, checks it and writes dist/aidm-<version>-windows-x64.tar.gz
+# with its .sha256 file, and uploads both as the artifact windows-x64-package
+# for 7 days, so the maintainer can download one without a release. The job has
 # continue-on-error and no job needs it, so its result never decides the run:
 # the Linux jobs stay the verdict. Nightly and tag runs never run it.
 #
@@ -508,6 +512,36 @@ jobs:
           cmd /c "python configure.py build 2>&1" | Tee-Object -FilePath windows-x64-build.log
           if ($LASTEXITCODE -ne 0) { throw "configure.py build exited with $LASTEXITCODE." }
 
+      # Lays out the CPU engine package from the build, checks it the way the
+      # task API starts the engine, and writes the archive and its .sha256
+      # file into dist/. It needs VCToolsRedistDir for the Visual C++ runtime
+      # DLLs, which only the developer environment sets, and a step does not
+      # keep the environment of an earlier one, so it enters the same
+      # developer environment again. The step then checks that the archive
+      # has the name of this version and that its hash file matches it. The
+      # log is uploaded with the build log.
+      - name: Package the engine with configure.py
+        id: package
+        timeout-minutes: 20
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
+          $installation = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if ($LASTEXITCODE -ne 0 -or -not $installation) { throw 'Cannot find the Visual Studio C++ developer environment.' }
+          Import-Module "$installation/Common7/Tools/Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $installation -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          cmd /c "python configure.py package 2>&1" | Tee-Object -FilePath windows-x64-package.log
+          if ($LASTEXITCODE -ne 0) { throw "configure.py package exited with $LASTEXITCODE." }
+          $version = (Get-Content -Raw VERSION).Trim()
+          $archive = "dist/aidm-$version-windows-x64.tar.gz"
+          foreach ($file in $archive, "$archive.sha256") {
+            if (-not (Test-Path -PathType Leaf $file)) { throw "configure.py package did not write $file." }
+          }
+          $expected = (Get-Content -TotalCount 1 "$archive.sha256").Split(' ')[0]
+          $actual = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLower()
+          if ($expected -ne $actual) { throw "$archive.sha256 holds $expected, the archive hashes to $actual." }
+          $size = [math]::Round((Get-Item $archive).Length / 1MB, 1)
+          "## windows-x64 package`n`n$(Split-Path -Leaf $archive), $size MB, SHA-256 $actual`n" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+
       # Reads the stamp files the SuperBuild's external projects leave in
       # SuperBuild/build and the build log. Prints the list and adds it to
       # the run's summary.
@@ -577,6 +611,22 @@ jobs:
           path: |
             windows-x64-build.log
             windows-x64-summary.txt
+            windows-x64-package.log
+          if-no-files-found: error
+
+      # The archive is a .tar.gz already, so the artifact adds no compression.
+      # Both files sit at the top of the artifact, as dist/ is their common
+      # parent.
+      - name: Upload the package
+        if: always() && steps.package.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-x64-package
+          path: |
+            dist/aidm-*-windows-x64.tar.gz
+            dist/aidm-*-windows-x64.tar.gz.sha256
+          compression-level: 0
+          retention-days: 7
           if-no-files-found: error
 
       - name: Disk usage
