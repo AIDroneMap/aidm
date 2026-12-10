@@ -1,14 +1,14 @@
 {
-  "tag": "v1.0.0",
+  "tag": "v1.1.0",
   "triplet": "x64-windows-avx2",
   "assets": {
     "export": {
       "file": "aidm-windows-deps.zip",
-      "sha256": "f88eaab963260cdfdc6422c5825ad9f424de8f6e2602d3a58af702d6dbb6aaec"
+      "sha256": "a1ad36e8b76a2e299d672217676817b164ea16d9b87e443a9447c967905a4c99"
     },
     "gdal-wheel": {
       "file": "gdal-3.8.4-cp312-cp312-win_amd64.whl",
-      "sha256": "2cab6dd74afcf34c4c6db51425c2fe2b0fe946a7163dba8893cc4194e3c7bc07"
+      "sha256": "5a7ac63037234a6b815ad02ce9f6cf95aeea4c871342bcf28ff96b75c4aa188e"
     },
     "python": {
       "file": "python-3.12.10-embed-amd64.zip",

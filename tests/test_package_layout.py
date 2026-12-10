@@ -101,6 +101,7 @@ class FakeBuild:
         self.bin = install / "bin"
         write(self.bin / "odm_orthophoto.exe", make_pe(["gdal.dll", "msvcp140.dll", "kernel32.dll"]))
         write(self.bin / "gdal.dll", make_pe(["vcruntime140.dll"]))
+        write(self.bin / "gdalbuildvrt.exe", make_pe(["gdal.dll", "vcruntime140.dll"]))
         write(self.bin / "OpenMVS" / "DensifyPointCloud.exe", make_pe(["msvcp140.dll"], ["vcomp140.dll"]))
         write(install / "share" / "gdal" / "gdalvrt.xsd", "xsd")
         write(install / "bin" / "opensfm" / "LICENSE", "opensfm licence")
@@ -207,7 +208,8 @@ class TestLayOutPackage(unittest.TestCase):
         engine = top / "engine"
         for name in ("run.bat", "win32env.bat", "run.py", "VERSION", "ENGINE", "settings.yaml", "BUILD-INFO.txt",
                      "modules/context.py", "stages/odm_app.py",
-                     "SuperBuild/install/bin/odm_orthophoto.exe", "SuperBuild/install/share/gdal/gdalvrt.xsd",
+                     "SuperBuild/install/bin/odm_orthophoto.exe", "SuperBuild/install/bin/gdalbuildvrt.exe",
+                     "SuperBuild/install/share/gdal/gdalvrt.xsd",
                      "python/python.exe", "python/python312._pth", "python/Lib/site-packages/sitecustomize.py",
                      "licenses/LICENSE", "licenses/README.md", "licenses/aidm-windows-deps-LICENSES.md"):
             self.assertTrue((engine / name).is_file(), name)
@@ -358,6 +360,64 @@ class TestLoadedFromOutside(unittest.TestCase):
     def test_the_check_script_carries_it(self):
         self.assertIn(configure.inspect.getsource(configure.loaded_from_outside), configure.PACKAGE_CHECK)
         self.assertIn('loaded_from_outside(loaded, engine, args["build"], shipped)', configure.PACKAGE_CHECK)
+
+
+@unittest.skipIf(sys.platform == "win32", "the fake GDAL programs are shell scripts")
+class TestGdalToolFailures(unittest.TestCase):
+    """The GDAL part of the package check, on fake programs found through PATH."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.bin = Path(self.tmp.name, "engine", "SuperBuild", "install", "bin")
+        self.elsewhere = Path(self.tmp.name, "elsewhere")
+        for tool in configure.GDAL_TOOLS:
+            self.program(self.bin, tool, 'echo "GDAL 3.8.4, released 2024/02/08"')
+        self.path = mock.patch.dict(os.environ, {"PATH": os.pathsep.join([str(self.bin), "/usr/bin", "/bin"])})
+        self.path.start()
+
+    def tearDown(self):
+        self.path.stop()
+        self.tmp.cleanup()
+
+    def program(self, folder, name, body):
+        path = write(Path(folder, name), "#!/bin/sh\n%s\n" % body)
+        path.chmod(0o755)
+
+    def failures(self):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            failures = configure.gdal_tool_failures(configure.GDAL_TOOLS, "3.8.4", str(self.bin))
+        self.output = out.getvalue()
+        return failures
+
+    def test_the_package_programs_of_the_pinned_gdal_pass(self):
+        self.assertEqual(self.failures(), [])
+        self.assertIn("Ran %s --version: GDAL 3.8.4, released 2024/02/08" % (self.bin / "gdalbuildvrt"),
+                      self.output)
+
+    def test_a_missing_program_fails(self):
+        (self.bin / "gdalwarp").unlink()
+        self.assertEqual(self.failures(), ["gdalwarp on PATH is None, not the package's in %s" % self.bin])
+
+    def test_a_program_found_outside_the_package_fails(self):
+        self.program(self.elsewhere, "gdalinfo", 'echo "GDAL 3.8.4, released 2024/02/08"')
+        os.environ["PATH"] = os.pathsep.join([str(self.elsewhere), os.environ["PATH"]])
+        self.assertEqual(self.failures(), ["gdalinfo on PATH is %s, not the package's in %s"
+                                           % (self.elsewhere / "gdalinfo", self.bin)])
+
+    def test_another_gdal_version_fails(self):
+        self.program(self.bin, "gdaldem", 'echo "GDAL 3.9.0, released 2024/05/07"')
+        self.assertEqual(self.failures(), ["gdaldem --version returned 0 and printed "
+                                           "'GDAL 3.9.0, released 2024/05/07', not GDAL 3.8.4,"])
+
+    def test_a_program_that_cannot_start_fails(self):
+        self.program(self.bin, "gdal_translate", 'echo "missing gdal.dll" >&2; exit 1')
+        self.assertEqual(self.failures(), ["gdal_translate --version returned 1 and printed "
+                                           "'missing gdal.dll', not GDAL 3.8.4,"])
+
+    def test_the_check_script_carries_it(self):
+        self.assertIn(configure.inspect.getsource(configure.gdal_tool_failures), configure.PACKAGE_CHECK)
+        self.assertIn('gdal_tool_failures(args["gdal_tools"], args["gdal_version"], os.path.join(install, "bin"))',
+                      configure.PACKAGE_CHECK)
 
 
 class TestReinstallFindsCv2(unittest.TestCase):
@@ -622,6 +682,9 @@ class TestCheckPackage(unittest.TestCase):
                 args = json.loads(Path(cmd[-1]).read_text())
                 self.assertEqual(args["windows"], "C:\\Windows")
                 self.assertEqual(args["build"], configure.ROOT)
+                self.assertEqual(args["gdal_tools"], ["gdalbuildvrt", "gdal_translate", "gdalwarp", "gdaldem",
+                                                      "gdalinfo"])
+                self.assertEqual(args["gdal_version"], "3.8.4")
                 self.assertEqual(Path(cmd[-2]).read_text(), configure.PACKAGE_CHECK)
             return SimpleNamespace(returncode=0)
 
@@ -629,7 +692,8 @@ class TestCheckPackage(unittest.TestCase):
             engine = os.path.join(tmp, "engine")
             os.makedirs(engine)
             with contextlib.redirect_stdout(io.StringIO()):
-                configure.check_package(tmp, {"SystemRoot": "C:\\Windows", "PATH": "C:\\elsewhere"}, runner=runner)
+                configure.check_package(tmp, {"SystemRoot": "C:\\Windows", "PATH": "C:\\elsewhere"}, "3.8.4",
+                                        runner=runner)
         self.assertEqual(calls[0][:5], ["cmd.exe", "/d", "/c", "call", os.path.join(engine, "win32env.bat")])
         self.assertEqual(calls[0][5:7], ["&&", "python"])
         self.assertEqual(calls[1], ["cmd.exe", "/d", "/c", "call", os.path.join(engine, "run.bat"), "--help"])
@@ -639,14 +703,16 @@ class TestCheckPackage(unittest.TestCase):
             os.makedirs(os.path.join(tmp, "engine"))
             with contextlib.redirect_stdout(io.StringIO()):
                 with self.assertRaises(configure.DepsError):
-                    configure.check_package(tmp, {}, runner=lambda cmd, env, cwd: SimpleNamespace(returncode=1))
+                    configure.check_package(tmp, {}, "3.8.4",
+                                            runner=lambda cmd, env, cwd: SimpleNamespace(returncode=1))
 
     def test_bytecode_in_the_package_stops(self):
         with tempfile.TemporaryDirectory() as tmp:
             write(Path(tmp, "engine", "modules", "__pycache__", "x.pyc"), b"bytecode")
             with contextlib.redirect_stdout(io.StringIO()):
                 with self.assertRaisesRegex(configure.DepsError, "bytecode"):
-                    configure.check_package(tmp, {}, runner=lambda cmd, env, cwd: SimpleNamespace(returncode=0))
+                    configure.check_package(tmp, {}, "3.8.4",
+                                            runner=lambda cmd, env, cwd: SimpleNamespace(returncode=0))
 
     def test_check_script_compiles(self):
         compile(configure.PACKAGE_CHECK, "check.py", "exec")
