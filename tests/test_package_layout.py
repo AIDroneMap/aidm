@@ -372,7 +372,8 @@ class TestGdalToolFailures(unittest.TestCase):
         self.elsewhere = Path(self.tmp.name, "elsewhere")
         for tool in configure.GDAL_TOOLS:
             self.program(self.bin, tool, 'echo "GDAL 3.8.4, released 2024/02/08"')
-        self.path = mock.patch.dict(os.environ, {"PATH": os.pathsep.join([str(self.bin), "/usr/bin", "/bin"])})
+        # The package's bin alone, as win32env.bat sets it: a machine with GDAL in /usr/bin must not pass.
+        self.path = mock.patch.dict(os.environ, {"PATH": str(self.bin)})
         self.path.start()
 
     def tearDown(self):
