@@ -993,6 +993,49 @@ class TestCheckDataFolders(unittest.TestCase):
             configure.check_data_folders(str(self.install))
 
 
+class TestCopyGdalTools(unittest.TestCase):
+    """The export's tools/gdal folder, as aidm-windows-deps v1.1.0 ships it:
+    the GDAL programs and copies of the export's DLLs."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.tools = Path(self.tmp.name) / "vcpkg" / "installed" / "x64-windows-avx2" / "tools" / "gdal"
+        self.bin = Path(self.tmp.name) / "install" / "bin"
+        self.tools.mkdir(parents=True)
+        self.bin.mkdir(parents=True)
+        for name in [tool + ".exe" for tool in configure.GDAL_TOOLS] + ["gdaladdo.exe", "OGR2OGR.EXE"]:
+            (self.tools / name).write_text("program " + name)
+        for name in ("gdal.dll", "proj.dll", "gdal.pdb"):
+            (self.tools / name).write_text("copy in tools")
+        (self.bin / "gdal.dll").write_text("the export's bin")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_engine_programs_are_the_ones_it_runs(self):
+        self.assertEqual(configure.GDAL_TOOLS, ("gdalbuildvrt", "gdal_translate", "gdalwarp", "gdaldem", "gdalinfo"))
+
+    def test_every_program_and_no_dll_is_copied(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            copied = configure.copy_gdal_tools(str(self.tools), str(self.bin))
+        expected = sorted([tool + ".exe" for tool in configure.GDAL_TOOLS] + ["gdaladdo.exe", "OGR2OGR.EXE"])
+        self.assertEqual(copied, expected)
+        self.assertEqual(sorted(p.name for p in self.bin.iterdir()), sorted(expected + ["gdal.dll"]))
+        self.assertEqual((self.bin / "gdalbuildvrt.exe").read_text(), "program gdalbuildvrt.exe")
+        self.assertEqual((self.bin / "gdal.dll").read_text(), "the export's bin")
+
+    def test_a_missing_engine_program_stops_before_the_copy(self):
+        (self.tools / "gdaldem.exe").unlink()
+        (self.tools / "gdalinfo.exe").unlink()
+        with self.assertRaisesRegex(configure.DepsError, r"has no gdaldem\.exe, gdalinfo\.exe"):
+            configure.copy_gdal_tools(str(self.tools), str(self.bin))
+        self.assertEqual([p.name for p in self.bin.iterdir()], ["gdal.dll"])
+
+    def test_an_export_without_the_folder_stops(self):
+        with self.assertRaisesRegex(configure.DepsError, "has no gdalbuildvrt.exe"):
+            configure.copy_gdal_tools(str(self.tools.parent / "missing"), str(self.bin))
+
+
 class FakePythonTools:
     """Stands in for subprocess.run: plays pip and the package's Python.
 

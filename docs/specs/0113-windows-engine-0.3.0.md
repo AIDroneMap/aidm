@@ -63,7 +63,7 @@ On Windows every external project of the SuperBuild is configured with `/arch:AV
 
 ### 3. GDAL, PROJ and PDAL
 
-The SuperBuild takes GDAL's headers and import library from the export, not from the wheel. The GDAL Python bindings are the wheel of the deps release, installed by `configure.py` from the checked download; the Windows-only GDAL line of `requirements.txt` is removed, and the Linux and macOS lines stay. The GDAL and PROJ data folders of the export are copied into the install folder's `share`, and the DLLs of the export into its `bin`, as the SuperBuild already does for the DLLs. The PDAL Python bindings the SuperBuild builds are installed into the same site-packages as every other wheel.
+The SuperBuild takes GDAL's headers and import library from the export, not from the wheel. The GDAL Python bindings are the wheel of the deps release, installed by `configure.py` from the checked download; the Windows-only GDAL line of `requirements.txt` is removed, and the Linux and macOS lines stay. The GDAL and PROJ data folders of the export are copied into the install folder's `share`, and the DLLs of the export into its `bin`, as the SuperBuild already does for the DLLs. `configure.py build` copies the GDAL programs of the export's `tools/gdal` folder into the same `bin`, without the DLL copies that folder holds, because the engine runs `gdalbuildvrt`, `gdal_translate`, `gdalwarp` and `gdaldem` by name. The package check runs each of them and `gdalinfo` through `win32env.bat`. The PDAL Python bindings the SuperBuild builds are installed into the same site-packages as every other wheel.
 
 ### 4. Python in the package
 
