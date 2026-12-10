@@ -372,6 +372,7 @@ class TestGdalToolFailures(unittest.TestCase):
         self.elsewhere = Path(self.tmp.name, "elsewhere")
         for tool in configure.GDAL_TOOLS:
             self.program(self.bin, tool, 'echo "GDAL 3.8.4, released 2024/02/08"')
+        self.gdaldem("3.8.4")
         # The package's bin alone, as win32env.bat sets it: a machine with GDAL in /usr/bin must not pass.
         self.path = mock.patch.dict(os.environ, {"PATH": str(self.bin)})
         self.path.start()
@@ -384,6 +385,14 @@ class TestGdalToolFailures(unittest.TestCase):
         path = write(Path(folder, name), "#!/bin/sh\n%s\n" % body)
         path.chmod(0o755)
 
+    def gdaldem(self, version, status=0):
+        """A gdaldem as GDAL 3.8.4 builds it: --version fails with a usage text, --utility_version reports."""
+        self.program(self.bin, "gdaldem", 'if [ "$1" = "--utility_version" ]; then\n'
+                     '  echo "gdaldem was compiled against GDAL %s and is running against GDAL %s"; exit %d\n'
+                     'fi\n'
+                     'echo "GDAL %s, released 2024/02/08"; echo "FAILURE: Not enough arguments."; exit 1'
+                     % (version, version, status, version))
+
     def failures(self):
         with contextlib.redirect_stdout(io.StringIO()) as out:
             failures = configure.gdal_tool_failures(configure.GDAL_TOOLS, "3.8.4", str(self.bin))
@@ -394,6 +403,8 @@ class TestGdalToolFailures(unittest.TestCase):
         self.assertEqual(self.failures(), [])
         self.assertIn("Ran %s --version: GDAL 3.8.4, released 2024/02/08" % (self.bin / "gdalbuildvrt"),
                       self.output)
+        self.assertIn("Ran %s --utility_version: gdaldem was compiled against GDAL 3.8.4 and is running "
+                      "against GDAL 3.8.4" % (self.bin / "gdaldem"), self.output)
 
     def test_a_missing_program_fails(self):
         (self.bin / "gdalwarp").unlink()
@@ -406,9 +417,21 @@ class TestGdalToolFailures(unittest.TestCase):
                                            % (self.elsewhere / "gdalinfo", self.bin)])
 
     def test_another_gdal_version_fails(self):
-        self.program(self.bin, "gdaldem", 'echo "GDAL 3.9.0, released 2024/05/07"')
-        self.assertEqual(self.failures(), ["gdaldem --version returned 0 and printed "
+        self.program(self.bin, "gdalinfo", 'echo "GDAL 3.9.0, released 2024/05/07"')
+        self.assertEqual(self.failures(), ["gdalinfo --version returned 0 and printed "
                                            "'GDAL 3.9.0, released 2024/05/07', not GDAL 3.8.4,"])
+
+    def test_gdaldem_of_another_gdal_version_fails(self):
+        self.gdaldem("3.9.0")
+        self.assertEqual(self.failures(), [
+            "gdaldem --utility_version returned 0 and printed 'gdaldem was compiled against GDAL 3.9.0 and is "
+            "running against GDAL 3.9.0', not running against GDAL 3.8.4"])
+
+    def test_gdaldem_that_exits_with_an_error_fails(self):
+        self.gdaldem("3.8.4", status=1)
+        self.assertEqual(self.failures(), [
+            "gdaldem --utility_version returned 1 and printed 'gdaldem was compiled against GDAL 3.8.4 and is "
+            "running against GDAL 3.8.4', not running against GDAL 3.8.4"])
 
     def test_a_program_that_cannot_start_fails(self):
         self.program(self.bin, "gdal_translate", 'echo "missing gdal.dll" >&2; exit 1')

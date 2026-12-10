@@ -1837,8 +1837,9 @@ def loaded_from_outside(loaded, engine, build, shipped):
 
 def gdal_tool_failures(tools, version, install_bin):
     """Return a failure line for each program of tools that PATH does not
-    find in install_bin, or whose --version output does not start with
-    GDAL <version>,.
+    find in install_bin, or whose version output does not name GDAL
+    <version>. Every program runs with --version except gdaldem, which runs
+    with --utility_version.
 
     PACKAGE_CHECK runs this in the package's Python, with the PATH that
     win32env.bat sets. Each program runs by name through the shell, as the
@@ -1851,18 +1852,24 @@ def gdal_tool_failures(tools, version, install_bin):
         return os.path.normcase(os.path.realpath(path))
 
     failures = []
-    expected = "GDAL %s," % version
     for tool in tools:
         found = shutil.which(tool)
         if found is None or norm(os.path.dirname(found)) != norm(install_bin):
             failures.append("%s on PATH is %s, not the package's in %s" % (tool, found, install_bin))
             continue
-        result = subprocess.run("%s --version" % tool, shell=True, capture_output=True, text=True)
-        if result.returncode != 0 or not result.stdout.startswith(expected):
-            failures.append("%s --version returned %s and printed %r, not %s"
-                            % (tool, result.returncode, (result.stdout + result.stderr).strip(), expected))
+        # GDAL 3.8.4 gdaldem exits 1 on --version: it checks its argument count after
+        # the common option handler has consumed the flag. --utility_version exits 0.
+        if tool == "gdaldem":
+            flag, expected = "--utility_version", "running against GDAL %s" % version
         else:
-            print("Ran %s --version: %s" % (found, result.stdout.strip()))
+            flag, expected = "--version", "GDAL %s," % version
+        result = subprocess.run("%s %s" % (tool, flag), shell=True, capture_output=True, text=True)
+        reported = expected in result.stdout if tool == "gdaldem" else result.stdout.startswith(expected)
+        if result.returncode != 0 or not reported:
+            failures.append("%s %s returned %s and printed %r, not %s"
+                            % (tool, flag, result.returncode, (result.stdout + result.stderr).strip(), expected))
+        else:
+            print("Ran %s %s: %s" % (found, flag, result.stdout.strip()))
     return failures
 
 
