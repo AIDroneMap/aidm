@@ -4,7 +4,8 @@
 SuperBuild/windows-deps.json, checks the SHA-256 of every file against the
 pin, unpacks the deps export into vcpkg/, lays out the package's Python in
 python/, installs the CMake pinned in SuperBuild/windows-cmake.txt and
-builds the SuperBuild with that CMake and MSVC for AVX2. `package cpu`, the
+builds the SuperBuild with that CMake and MSVC for AVX2, then copies the
+export's GDAL programs into the install folder. `package cpu`, the
 default, or `package cuda` lays out the built tree as the engine folder of a
 native package (ADR 0007), checks it through win32env.bat and run.bat, and
 writes dist/aidm-<version>-windows-x64[-cuda].tar.gz with a .sha256 file.
@@ -805,6 +806,10 @@ SUPERBUILD_BIN = os.path.join(SUPERBUILD_INSTALL, "bin")
 # The data folders GDAL and PROJ read at run time, which the SuperBuild
 # copies from the export into its install folder, each with a file it must hold.
 DATA_FOLDERS = ((os.path.join("share", "gdal"), "gdalvrt.xsd"), (os.path.join("share", "proj"), "proj.db"))
+# The GDAL programs the engine runs by name, through the PATH that
+# win32env.bat sets, and gdalinfo to inspect a run. configure.py build
+# copies them from the export, and the package check runs each one.
+GDAL_TOOLS = ("gdalbuildvrt", "gdal_translate", "gdalwarp", "gdaldem", "gdalinfo")
 # Read by the osgeo package on Windows: it adds every folder of PATH to the
 # folders its DLLs, and so the DLLs of every module after it, load from.
 GDAL_DLL_SEARCH = {"USE_PATH_FOR_GDAL_PYTHON": "YES"}
@@ -840,6 +845,27 @@ def check_data_folders(install_dir=SUPERBUILD_INSTALL):
             raise DepsError("%s has no %s: the SuperBuild copies it from the deps export" % (path, required))
         print("Data folder %s present, with %d files, %s among them"
               % (path, sum(len(files) for _, _, files in os.walk(path)), required))
+
+
+def copy_gdal_tools(tools_dir, install_bin, required=GDAL_TOOLS):
+    """Copy every .exe of tools_dir, the export's tools/gdal folder, into install_bin.
+
+    Stops before the copy unless each program of required is among them.
+    The folder also holds copies of the export's DLLs, which the SuperBuild
+    already copied into install_bin from the export's bin, so they stay out
+    and install_bin keeps one copy of each DLL.
+    """
+    names = sorted(name for name in os.listdir(tools_dir)
+                   if name.lower().endswith(".exe")) if os.path.isdir(tools_dir) else []
+    present = {name.lower() for name in names}
+    missing = [tool + ".exe" for tool in required if tool.lower() + ".exe" not in present]
+    if missing:
+        raise DepsError("%s has no %s: the deps export ships the GDAL programs the engine runs"
+                        % (tools_dir, ", ".join(missing)))
+    for name in names:
+        shutil.copyfile(os.path.join(tools_dir, name), os.path.join(install_bin, name))
+    print("Copied %d GDAL programs from %s into %s: %s" % (len(names), tools_dir, install_bin, ", ".join(names)))
+    return names
 
 
 def python_marker(pin, requirements=REQUIREMENTS_FILE, source_pins=SOURCE_PINS_FILE):
@@ -962,6 +988,7 @@ def build(variant=DEFAULT_VARIANT):
         check_data_folders()
 
     build_then_check(superbuild, check)
+    copy_gdal_tools(os.path.join(EXPORT_DIR, "installed", pin["triplet"], "tools", "gdal"), SUPERBUILD_BIN)
 
     # The package holds the install folder and python/. Their imports decide
     # which CUDA runtime DLLs the cuda variant needs.
@@ -1808,10 +1835,48 @@ def loaded_from_outside(loaded, engine, build, shipped):
             if not inside(path, engine) and (inside(path, build) or os.path.basename(path).lower() in shipped)]
 
 
+def gdal_tool_failures(tools, version, install_bin):
+    """Return a failure line for each program of tools that PATH does not
+    find in install_bin, or whose version output does not name GDAL
+    <version>. Every program runs with --version except gdaldem, which runs
+    with --utility_version.
+
+    PACKAGE_CHECK runs this in the package's Python, with the PATH that
+    win32env.bat sets. Each program runs by name through the shell, as the
+    engine's system.run starts it."""
+    import os
+    import shutil
+    import subprocess
+
+    def norm(path):
+        return os.path.normcase(os.path.realpath(path))
+
+    failures = []
+    for tool in tools:
+        found = shutil.which(tool)
+        if found is None or norm(os.path.dirname(found)) != norm(install_bin):
+            failures.append("%s on PATH is %s, not the package's in %s" % (tool, found, install_bin))
+            continue
+        # GDAL 3.8.4 gdaldem exits 1 on --version: it checks its argument count after
+        # the common option handler has consumed the flag. --utility_version exits 0.
+        if tool == "gdaldem":
+            flag, expected = "--utility_version", "running against GDAL %s" % version
+        else:
+            flag, expected = "--version", "GDAL %s," % version
+        result = subprocess.run("%s %s" % (tool, flag), shell=True, capture_output=True, text=True)
+        reported = expected in result.stdout if tool == "gdaldem" else result.stdout.startswith(expected)
+        if result.returncode != 0 or not reported:
+            failures.append("%s %s returned %s and printed %r, not %s"
+                            % (tool, flag, result.returncode, (result.stdout + result.stderr).strip(), expected))
+        else:
+            print("Ran %s %s: %s" % (found, flag, result.stdout.strip()))
+    return failures
+
+
 # Runs in the laid-out package through win32env.bat, as the task API runs
 # the engine. Its one argument is a JSON file: the engine folder, the
-# Windows folder and the build folder. Exits 1 with an Error line for each
-# failure.
+# Windows folder, the build folder, the GDAL programs and the GDAL version
+# they must report. Exits 1 with an Error line for each failure.
 _PACKAGE_CHECK = r"""
 import importlib
 import json
@@ -1883,6 +1948,10 @@ try:
 except Exception as e:
     failures.append("cannot load the engine's runner: %s: %s" % (type(e).__name__, e))
 
+# The GDAL programs the engine runs by name: each from the package's bin,
+# each of the GDAL of the deps release.
+failures += gdal_tool_failures(args["gdal_tools"], args["gdal_version"], os.path.join(install, "bin"))
+
 # No DLL or module may come from the build folder, and none whose name the
 # package ships may come from anywhere but the package.
 import ctypes
@@ -1915,13 +1984,15 @@ for failure in failures:
 sys.exit(1 if failures else 0)
 """
 PACKAGE_CHECK = (_PACKAGE_CHECK
-                 .replace("failures = []\n", "failures = []\n\n\n" + inspect.getsource(loaded_from_outside) + "\n\n", 1)
+                 .replace("failures = []\n", "failures = []\n\n\n" + inspect.getsource(loaded_from_outside) + "\n\n"
+                          + inspect.getsource(gdal_tool_failures) + "\n\n", 1)
                  .replace("# SQLITE_PROBE\n", SQLITE_PROBE, 1))
 
 
-def check_package(top, env, build=ROOT, runner=subprocess.run):
+def check_package(top, env, gdal_version, build=ROOT, runner=subprocess.run):
     """Run PACKAGE_CHECK and run.bat --help in the package, each through
-    cmd.exe as the task API starts them, with the environment env."""
+    cmd.exe as the task API starts them, with the environment env.
+    PACKAGE_CHECK also runs each of GDAL_TOOLS, which must report gdal_version."""
     engine = os.path.join(top, "engine")
     windows = windows_folders(env)[1]
     with tempfile.TemporaryDirectory(prefix="aidm-package-check-") as folder:
@@ -1930,7 +2001,8 @@ def check_package(top, env, build=ROOT, runner=subprocess.run):
             f.write(PACKAGE_CHECK)
         arguments = os.path.join(folder, "check.json")
         with open(arguments, "w", encoding="utf-8") as f:
-            json.dump({"engine": engine, "windows": windows, "build": build}, f)
+            json.dump({"engine": engine, "windows": windows, "build": build,
+                       "gdal_tools": list(GDAL_TOOLS), "gdal_version": gdal_version}, f)
         for cmd in (["cmd.exe", "/d", "/c", "call", os.path.join(engine, "win32env.bat"),
                      "&&", "python", script, arguments],
                     ["cmd.exe", "/d", "/c", "call", os.path.join(engine, "run.bat"), "--help"]):
@@ -1956,7 +2028,7 @@ def package(variant):
     info = [("commit", commit.stdout.strip() if commit.returncode == 0 else "(unknown)"),
             ("deps release", pin["tag"])] + toolset_info(os.environ)
     top = lay_out_package(ROOT, DIST_DIR, variant, redist_dir, assets["licenses"], info)
-    check_package(top, dict(os.environ))
+    check_package(top, dict(os.environ), gdal_wheel_version(pin))
     write_archive(top, os.path.join(windows_folders(os.environ)[0], "tar.exe"))
 
 
