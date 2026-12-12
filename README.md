@@ -104,7 +104,7 @@ Open GeoTIFFs in [QGIS](https://qgis.org), point clouds in [CloudCompare](https:
 
 ## Platforms
 
-AIDM targets Linux. The CPU image runs on x86-64 and arm64, and the NVIDIA CUDA image on x86-64. There are no native Windows or macOS builds. On those systems AIDM runs in a Linux container. On a Mac with Apple silicon and macOS 26 or newer, [AIDM UI](https://github.com/AIDroneMap/aidm-ui/releases/latest) checks the Mac, installs the engine and offers a sample job, with no commands to type.
+AIDM targets Linux. The CPU image runs on x86-64 and arm64, and the NVIDIA CUDA image on x86-64. From 0.3.0, each release carries two native Windows archives, `aidm-<version>-windows-x64.tar.gz` for the CPU and `aidm-<version>-windows-x64-cuda.tar.gz` for NVIDIA GPUs, each with a `.sha256` file. Both need Windows 11 on an x86-64 CPU with AVX2 and FMA. The CUDA archive also needs an NVIDIA driver at version 576.57 or later. There is no native macOS build, and on macOS AIDM runs in a Linux container. On a Mac with Apple silicon and macOS 26 or newer, [AIDM UI](https://github.com/AIDroneMap/aidm-ui/releases/latest) checks the Mac, installs the engine and offers a sample job, with no commands to type.
 
 ## Hardware we build for
 
