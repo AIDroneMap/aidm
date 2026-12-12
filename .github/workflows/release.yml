@@ -35,33 +35,34 @@
 # uploads the packed project folder, its SHA-256 and a manifest as the
 # artifact golden-input. Nightly and tag runs never produce it.
 #
-# A dry run with windows set also runs the Windows probe, the job windows-x64
-# (docs/specs/0113-windows-engine-0.3.0.md, issue #116):
-#   gh workflow run release.yml --ref <branch> -f publish=false -f windows=true
-# It runs configure.py build on a hosted Windows runner, which builds the
-# SuperBuild with MSVC from the pinned deps release, then lists the tools
+# Every dry run and every tag run also runs the two Windows jobs,
+# windows-x64 and windows-x64-cuda (docs/specs/0113-windows-engine-0.3.0.md,
+# issue #128). The nightly never runs them. A failed Windows job fails the run.
+# windows-x64 runs configure.py build on a hosted Windows runner, which builds
+# the SuperBuild with MSVC from the pinned deps release, then lists the tools
 # that built and the first one that failed, and uploads the build log as the
-# artifact windows-x64-build-log. Its log is read, not fixed. When the build
-# succeeds, the job also runs configure.py package, which lays out the CPU
-# engine package, checks it and writes dist/aidm-<version>-windows-x64.tar.gz
-# with its .sha256 file, and uploads both as the artifact windows-x64-package
-# for 7 days, so the maintainer can download one without a release. Then the
-# job unpacks that archive and runs the Windows smoke test on it
+# artifact windows-x64-build-log. When the build succeeds, the job runs
+# configure.py package, which lays out the CPU engine package, checks it and
+# writes dist/aidm-<version>-windows-x64.tar.gz with its .sha256 file, and
+# uploads both as the artifact windows-x64-package for 7 days. Then the job
+# unpacks that archive and runs the Windows smoke test on it
 # (scripts/windows-smoke-test.py, issue #124): the released task API starts
-# the engine and processes the CI dataset, the outputs are checked and so is
-# the georeferencing. Its log goes into windows-x64-build-log, and the job
-# fails when the smoke test fails. The job has continue-on-error and no job
-# needs it, so its result never decides the run: the Linux jobs stay the
-# verdict. Nightly and tag runs never run it.
-# The same dry run also runs windows-x64-cuda (issue #126), under the same
-# gate and with continue-on-error too. On its own hosted Windows runner it
-# installs the MSVC v143 build tools and the pinned CUDA 12.9.1 toolkit, runs
-# configure.py build cuda and configure.py package cuda, and runs the start
-# mode of scripts/windows-smoke-test.py on the unpacked archive: the task API
-# answers with the engine version and the engine finds no CUDA driver. It
-# never runs the pipeline. It uploads dist/aidm-<version>-windows-x64-cuda.tar.gz
-# and its .sha256 file as the artifact windows-x64-cuda-package for 7 days,
-# and its logs as windows-x64-cuda-build-log.
+# the engine and processes the CI dataset on a dry run and the full dataset
+# on a tag run, the outputs are checked and so is the georeferencing. Its log
+# goes into windows-x64-build-log, and the job fails when the smoke test
+# fails.
+# windows-x64-cuda (issue #126) runs next to it, on its own hosted Windows
+# runner. It installs the MSVC v143 build tools and the pinned CUDA 12.9.1
+# toolkit, runs configure.py build cuda and configure.py package cuda, and
+# runs the start mode of scripts/windows-smoke-test.py on the unpacked
+# archive: the task API answers with the engine version and the engine finds
+# no CUDA driver. It never runs the pipeline. It uploads
+# dist/aidm-<version>-windows-x64-cuda.tar.gz and its .sha256 file as the
+# artifact windows-x64-cuda-package for 7 days, and its logs as
+# windows-x64-cuda-build-log.
+# On a tag run the release job downloads both package artifacts, checks each
+# archive against its .sha256 file, and attaches the two archives and the two
+# .sha256 files to the draft release, with a table of them in the notes.
 #
 # Every run, in every mode, runs the golden comparison in the three build
 # jobs after the smoke test: the tested image from the pinned golden input,
@@ -101,10 +102,6 @@ on:
         default: false
       golden_input:
         description: Dry runs only. Also produce the golden input in the cpu-amd64 job and upload it as an artifact.
-        type: boolean
-        default: false
-      windows:
-        description: Dry runs only. Also run the Windows jobs, windows-x64 and windows-x64-cuda, which build and package the engine with MSVC. Their results do not decide the run.
         type: boolean
         default: false
       nightly:
@@ -469,20 +466,18 @@ jobs:
         if: always()
         run: df -h /
 
-  # The Windows probe, on dry runs with windows=true only. See the comment at
-  # the top. Each tool that fails here gets its own ticket.
+  # The CPU engine package, on every dry run and tag run, never in the
+  # nightly. See the comment at the top.
   windows-x64:
     name: windows-x64
     needs: check
-    if: ${{ !cancelled() && needs.check.result == 'success' && inputs.windows && needs.check.outputs.mode == 'dry-run' }}
+    if: ${{ !cancelled() && needs.check.result == 'success' && needs.check.outputs.mode != 'nightly' }}
     # Runner images are pinned on purpose. Moving to a new image is its own PR, with a full dry run.
     runs-on: windows-2025
     # The longest a job may run on a hosted runner. The step timeouts below
     # add up to 320 minutes (build 150, package 20, smoke test 150), which
     # leaves 40 for the steps that list and upload the logs.
     timeout-minutes: 360
-    # A failed probe does not fail the run, and no job needs this one.
-    continue-on-error: true
     defaults:
       run:
         shell: pwsh
@@ -564,11 +559,11 @@ jobs:
       # unpacked folder: the task API of smoke-test.conf starts the engine,
       # processes the dataset with the default options of smoke-test.conf and
       # the step checks the outputs and the georeferencing. The CI dataset
-      # runs on a dry run and the full dataset on a tag run; the job never
-      # runs on a tag yet. pyodm comes at the version requirements.txt pins.
-      # cmd merges stderr into stdout, as in the build step, and the exit
-      # code of the script fails the step. The script waits up to 120 minutes
-      # for the task; the step stops 30 minutes after that.
+      # runs on a dry run and the full dataset on a tag run. pyodm comes at
+      # the version requirements.txt pins. cmd merges stderr into stdout, as
+      # in the build step, and the exit code of the script fails the step.
+      # The script waits up to 120 minutes for the task; the step stops 30
+      # minutes after that.
       - name: Run the Windows smoke test
         timeout-minutes: 150
         env:
@@ -682,19 +677,18 @@ jobs:
         if: always()
         run: Get-PSDrive -PSProvider FileSystem | Format-Table -AutoSize Name, Root, @{n = 'UsedGB'; e = { [math]::Round($_.Used / 1GB, 1) } }, @{n = 'FreeGB'; e = { [math]::Round($_.Free / 1GB, 1) } }
 
-  # The CUDA engine package, on dry runs with windows=true only. See the
-  # comment at the top. It runs next to windows-x64 on its own runner.
+  # The CUDA engine package, on every dry run and tag run, never in the
+  # nightly. See the comment at the top. It runs next to windows-x64 on its
+  # own runner.
   windows-x64-cuda:
     name: windows-x64-cuda
     needs: check
-    if: ${{ !cancelled() && needs.check.result == 'success' && inputs.windows && needs.check.outputs.mode == 'dry-run' }}
+    if: ${{ !cancelled() && needs.check.result == 'success' && needs.check.outputs.mode != 'nightly' }}
     # Runner images are pinned on purpose. Moving to a new image is its own PR, with a full dry run.
     runs-on: windows-2025
     # The longest a job may run on a hosted runner. The step limits below
     # add up to 340 minutes, so the logs are still uploaded.
     timeout-minutes: 360
-    # A failed job does not fail the run, and no job needs this one.
-    continue-on-error: true
     defaults:
       run:
         shell: pwsh
@@ -957,8 +951,8 @@ jobs:
 
   release:
     name: Draft release
-    needs: [check, manifest]
-    if: ${{ !cancelled() && needs.manifest.result == 'success' && github.event_name == 'push' }}
+    needs: [check, manifest, windows-x64, windows-x64-cuda]
+    if: ${{ !cancelled() && needs.manifest.result == 'success' && needs.windows-x64.result == 'success' && needs.windows-x64-cuda.result == 'success' && github.event_name == 'push' }}
     # Runner images are pinned on purpose. Moving to a new image is its own PR, with a full dry run.
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -970,7 +964,35 @@ jobs:
         with:
           persist-credentials: false
 
-      # Creates or updates a draft. A published release is never touched.
+      # The two Windows engine archives and their .sha256 files, from the
+      # artifacts windows-x64-package and windows-x64-cuda-package of this run.
+      - name: Download the Windows packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: windows-x64*-package
+          path: windows
+          merge-multiple: true
+
+      # Each .sha256 file is in the format of sha256sum, so sha256sum -c
+      # checks the archive it names. The step stops on a missing file.
+      - name: Check the Windows packages
+        working-directory: windows
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          for variant in windows-x64 windows-x64-cuda; do
+            archive="aidm-$VERSION-$variant.tar.gz"
+            for file in "$archive" "$archive.sha256"; do
+              if [ ! -f "$file" ]; then
+                echo "::error::The artifact $variant-package has no $file"
+                exit 1
+              fi
+            done
+            sha256sum -c "$archive.sha256"
+          done
+
+      # Creates or updates a draft and attaches the Windows packages. A
+      # published release is never touched.
       - name: Create draft release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1003,6 +1025,17 @@ jobs:
             echo "| --- | --- |"
             echo "| \`$IMAGE:$VERSION\` (amd64, arm64) | \`$CPU_DIGEST\` |"
             echo "| \`$IMAGE:$VERSION-gpu\` (amd64) | \`$GPU_DIGEST\` |"
+            echo
+            echo "### Windows engine"
+            echo
+            echo "| Archive | Size | SHA-256 |"
+            echo "| --- | --- | --- |"
+            for variant in windows-x64 windows-x64-cuda; do
+              archive="aidm-$VERSION-$variant.tar.gz"
+              size=$(du -m "windows/$archive" | cut -f 1)
+              hash=$(cut -d ' ' -f 1 "windows/$archive.sha256")
+              echo "| \`$archive\` | $size MB | \`$hash\` |"
+            done
           } > notes.md
 
           if is_draft=$(gh release view "$tag" --json isDraft --jq .isDraft 2> /dev/null); then
@@ -1014,6 +1047,11 @@ jobs:
           else
             gh release create "$tag" --draft --verify-tag --title "AIDM $VERSION" --notes-file notes.md
           fi
+          gh release upload "$tag" --clobber \
+            "windows/aidm-$VERSION-windows-x64.tar.gz" \
+            "windows/aidm-$VERSION-windows-x64.tar.gz.sha256" \
+            "windows/aidm-$VERSION-windows-x64-cuda.tar.gz" \
+            "windows/aidm-$VERSION-windows-x64-cuda.tar.gz.sha256"
 
   # The nightly only: opens an issue when any job failed. While it is open,
   # nightly-merge merges nothing.
