@@ -973,8 +973,12 @@ jobs:
           path: windows
           merge-multiple: true
 
-      # Each .sha256 file is in the format of sha256sum, so sha256sum -c
-      # checks the archive it names. The step stops on a missing file.
+      # configure.py package writes each .sha256 file as one line: the
+      # SHA-256 of the archive, two spaces, the archive's name. The step
+      # takes the digest from that line only when the whole file is exactly
+      # that line for this archive, so a line for another file, a path or a
+      # second line fails it. Then it hashes the archive itself and compares.
+      # The step stops on a missing file.
       - name: Check the Windows packages
         working-directory: windows
         env:
@@ -988,7 +992,18 @@ jobs:
                 exit 1
               fi
             done
-            sha256sum -c "$archive.sha256"
+            expected=$(head -c 64 "$archive.sha256")
+            if ! [[ $expected =~ ^[0-9a-fA-F]{64}$ ]] ||
+              ! printf '%s  %s\n' "$expected" "$archive" | cmp -s - "$archive.sha256"; then
+              echo "::error::$archive.sha256 is not one line with a SHA-256 and the name $archive"
+              exit 1
+            fi
+            actual=$(sha256sum "$archive" | cut -d ' ' -f 1)
+            if [ "${expected,,}" != "$actual" ]; then
+              echo "::error::$archive does not match the SHA-256 in $archive.sha256"
+              exit 1
+            fi
+            echo "$archive: $actual"
           done
 
       # Creates or updates a draft and attaches the Windows packages. A
@@ -1033,7 +1048,7 @@ jobs:
             for variant in windows-x64 windows-x64-cuda; do
               archive="aidm-$VERSION-$variant.tar.gz"
               size=$(du -m "windows/$archive" | cut -f 1)
-              hash=$(cut -d ' ' -f 1 "windows/$archive.sha256")
+              hash=$(sha256sum "windows/$archive" | cut -d ' ' -f 1)
               echo "| \`$archive\` | $size MB | \`$hash\` |"
             done
           } > notes.md
