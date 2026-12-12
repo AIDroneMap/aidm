@@ -8,12 +8,17 @@
 # snapshot of the pull request:
 #   - it is not a draft;
 #   - it changes a build input (SuperBuild/, docker/, Dockerfile,
-#     gpu.Dockerfile, configure.sh, requirements.txt);
+#     gpu.Dockerfile, configure.sh, configure.py, requirements.txt);
 #   - it changes no CI code (.github/, scripts/);
 #   - a code owner approved it (reviewDecision APPROVED);
 #   - every check on its head commit is green (success, skipped or neutral);
 #   - a release dry run on that same head commit succeeded and actually ran
-#     the three image builds and the GPU test, not only skipped them.
+#     the three image builds, the GPU test and both Windows jobs
+#     (windows-x64, windows-x64-cuda), and each of them passed, not only
+#     skipped. A dry run that skipped either Windows job does not count. A
+#     dry run from before #190 that was started with windows=true and passed
+#     all six jobs counts. A branch whose dry run skipped them updates to
+#     include #190 and gets its dry run on the new head commit.
 # The merge names that head commit (--match-head-commit), so a push after the
 # snapshot makes the merge fail instead of merging unchecked code. Nothing is
 # merged while an issue labelled nightly-failed is open.
@@ -32,11 +37,13 @@ import re
 import subprocess
 import sys
 
-BUILD_INPUTS = re.compile(r"^(SuperBuild/|docker/|Dockerfile$|gpu\.Dockerfile$|configure\.sh$|requirements\.txt$)")
+BUILD_INPUTS = re.compile(r"^(SuperBuild/|docker/|Dockerfile$|gpu\.Dockerfile$|configure\.sh$|configure\.py$|requirements\.txt$)")
 CI_CODE = re.compile(r"^(\.github/|scripts/)")
 GREEN = {"SUCCESS", "SKIPPED", "NEUTRAL"}
-# The jobs a dry run must have run and passed to count
-DRY_RUN_JOBS = ("cpu-amd64", "cpu-arm64", "gpu-amd64", "GPU test on Modal")
+# The jobs a dry run must have run and passed to count. An older dry run that
+# skipped the two Windows jobs has no passing result for them.
+DRY_RUN_JOBS = ("cpu-amd64", "cpu-arm64", "gpu-amd64", "GPU test on Modal",
+                "windows-x64", "windows-x64-cuda")
 # gh returns at most this many files for a pull request
 MAX_FILES = 100
 

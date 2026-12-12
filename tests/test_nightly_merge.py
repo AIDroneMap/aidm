@@ -69,9 +69,9 @@ def snapshot(files, decision="APPROVED", rollup=None, head=HEAD):
 class TestRules(unittest.TestCase):
     def test_build_inputs(self):
         for f in ("SuperBuild/CMakeLists.txt", "docker/gcc", "Dockerfile", "gpu.Dockerfile",
-                  "configure.sh", "requirements.txt"):
+                  "configure.sh", "configure.py", "requirements.txt"):
             self.assertTrue(nightly.changes_build_inputs([f]), f)
-        for f in ("modules/mesh.py", "docs/Dockerfile.md", "tests/test_mesh.py"):
+        for f in ("modules/mesh.py", "docs/Dockerfile.md", "docs/configure.py", "tests/test_mesh.py"):
             self.assertFalse(nightly.changes_build_inputs([f]), f)
 
     def test_ci_code(self):
@@ -184,6 +184,25 @@ class TestMergeReady(unittest.TestCase):
             "prs": [{"number": 5, "isDraft": False}],
             "pr": {"5": snapshot(["Dockerfile"])},
             "jobs": {"7": skipped},
+        })
+        self.assertEqual(self.merges(calls), [])
+
+    def test_dry_run_missing_a_windows_job_does_not_count(self):
+        for missing in ("windows-x64", "windows-x64-cuda"):
+            jobs = [j for j in GOOD_JOBS if j["name"] != missing]
+            _, calls, _ = self.run_script({
+                "prs": [{"number": 5, "isDraft": False}],
+                "pr": {"5": snapshot(["Dockerfile"])},
+                "jobs": {"7": jobs},
+            })
+            self.assertEqual(self.merges(calls), [], missing)
+
+    def test_dry_run_with_a_failed_windows_job_does_not_count(self):
+        jobs = [dict(j, conclusion="failure") if j["name"] == "windows-x64-cuda" else j for j in GOOD_JOBS]
+        _, calls, _ = self.run_script({
+            "prs": [{"number": 5, "isDraft": False}],
+            "pr": {"5": snapshot(["Dockerfile"])},
+            "jobs": {"7": jobs},
         })
         self.assertEqual(self.merges(calls), [])
 
