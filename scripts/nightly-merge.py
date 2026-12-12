@@ -15,8 +15,8 @@
 #   - a release dry run on that same head commit succeeded and actually ran
 #     the three image builds, the GPU test and both Windows jobs
 #     (windows-x64, windows-x64-cuda), and each of them passed, not only
-#     skipped. A dry run started without windows=true skips the Windows jobs
-#     and does not count.
+#     skipped. A dry run that skipped the Windows jobs, as dry runs did
+#     before #128, does not count.
 # The merge names that head commit (--match-head-commit), so a push after the
 # snapshot makes the merge fail instead of merging unchecked code. Nothing is
 # merged while an issue labelled nightly-failed is open.
@@ -38,8 +38,8 @@ import sys
 BUILD_INPUTS = re.compile(r"^(SuperBuild/|docker/|Dockerfile$|gpu\.Dockerfile$|configure\.sh$|configure\.py$|requirements\.txt$)")
 CI_CODE = re.compile(r"^(\.github/|scripts/)")
 GREEN = {"SUCCESS", "SKIPPED", "NEUTRAL"}
-# The jobs a dry run must have run and passed to count. The two Windows jobs
-# only run when the dry run was started with windows=true.
+# The jobs a dry run must have run and passed to count. An older dry run that
+# skipped the two Windows jobs has no passing result for them.
 DRY_RUN_JOBS = ("cpu-amd64", "cpu-arm64", "gpu-amd64", "GPU test on Modal",
                 "windows-x64", "windows-x64-cuda")
 # gh returns at most this many files for a pull request
