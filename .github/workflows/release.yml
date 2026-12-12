@@ -45,9 +45,14 @@
 # succeeds, the job also runs configure.py package, which lays out the CPU
 # engine package, checks it and writes dist/aidm-<version>-windows-x64.tar.gz
 # with its .sha256 file, and uploads both as the artifact windows-x64-package
-# for 7 days, so the maintainer can download one without a release. The job has
-# continue-on-error and no job needs it, so its result never decides the run:
-# the Linux jobs stay the verdict. Nightly and tag runs never run it.
+# for 7 days, so the maintainer can download one without a release. Then the
+# job unpacks that archive and runs the Windows smoke test on it
+# (scripts/windows-smoke-test.py, issue #124): the released task API starts
+# the engine and processes the CI dataset, the outputs are checked and so is
+# the georeferencing. Its log goes into windows-x64-build-log, and the job
+# fails when the smoke test fails. The job has continue-on-error and no job
+# needs it, so its result never decides the run: the Linux jobs stay the
+# verdict. Nightly and tag runs never run it.
 # The same dry run also runs windows-x64-cuda (issue #126), under the same
 # gate and with continue-on-error too. On its own hosted Windows runner it
 # installs the MSVC v143 build tools and the pinned CUDA 12.9.1 toolkit, runs
@@ -472,8 +477,9 @@ jobs:
     if: ${{ !cancelled() && needs.check.result == 'success' && inputs.windows && needs.check.outputs.mode == 'dry-run' }}
     # Runner images are pinned on purpose. Moving to a new image is its own PR, with a full dry run.
     runs-on: windows-2025
-    # The longest a job may run on a hosted runner. The probe's run gives
-    # the first real duration.
+    # The longest a job may run on a hosted runner. The step timeouts below
+    # add up to 320 minutes (build 150, package 20, smoke test 150), which
+    # leaves 40 for the steps that list and upload the logs.
     timeout-minutes: 360
     # A failed probe does not fail the run, and no job needs this one.
     continue-on-error: true
@@ -503,11 +509,13 @@ jobs:
       # printed, never assumed. configure.py adds /arch:AVX2 to CL, prints
       # the MSVC toolset and builds the SuperBuild; the runner has no CUDA
       # toolkit, so this is the CPU variant. cmd merges stderr into stdout,
-      # so the log keeps the order the build wrote it in. The step stops 30
-      # minutes before the job does, so the log is still listed and uploaded.
+      # so the log keeps the order the build wrote it in. The build of dry
+      # run 48255466773 took 52 minutes; the step stops at 150, so the package
+      # and the smoke test keep their time and the log is still listed and
+      # uploaded.
       - name: Build the SuperBuild with configure.py
         id: build
-        timeout-minutes: 330
+        timeout-minutes: 150
         run: |
           $vswhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
           $installation = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
@@ -550,6 +558,37 @@ jobs:
           if ($expected -ne $actual) { throw "$archive.sha256 holds $expected, the archive hashes to $actual." }
           $size = [math]::Round((Get-Item $archive).Length / 1MB, 1)
           "## windows-x64 package`n`n$(Split-Path -Leaf $archive), $size MB, SHA-256 $actual`n" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+
+      # Unpacks the archive the package step wrote with the tar of Windows,
+      # as the interface does, and runs scripts/windows-smoke-test.py on the
+      # unpacked folder: the task API of smoke-test.conf starts the engine,
+      # processes the dataset with the default options of smoke-test.conf and
+      # the step checks the outputs and the georeferencing. The CI dataset
+      # runs on a dry run and the full dataset on a tag run; the job never
+      # runs on a tag yet. pyodm comes at the version requirements.txt pins.
+      # cmd merges stderr into stdout, as in the build step, and the exit
+      # code of the script fails the step. The script waits up to 120 minutes
+      # for the task; the step stops 30 minutes after that.
+      - name: Run the Windows smoke test
+        timeout-minutes: 150
+        env:
+          SMOKE_DATASET: ${{ needs.check.outputs.mode == 'dry-run' && 'ci' || 'full' }}
+          SMOKE_CACHE: ${{ runner.temp }}/aidm-smoke-cache
+        run: |
+          $pin = (Select-String -Path requirements.txt -Pattern '^pyodm==[0-9][0-9A-Za-z.]*$').Line
+          if (-not $pin) { throw 'requirements.txt does not pin pyodm.' }
+          python -m pip install --disable-pip-version-check $pin
+          if ($LASTEXITCODE -ne 0) { throw "pip install $pin exited with $LASTEXITCODE." }
+          $version = (Get-Content -Raw VERSION).Trim()
+          $archive = (Resolve-Path "dist/aidm-$version-windows-x64.tar.gz").Path
+          $unpacked = Join-Path $env:RUNNER_TEMP 'aidm-package'
+          New-Item -ItemType Directory -Path $unpacked | Out-Null
+          & "$env:SystemRoot/System32/tar.exe" -xzf $archive -C $unpacked
+          if ($LASTEXITCODE -ne 0) { throw "tar exited with $LASTEXITCODE." }
+          $package = Join-Path $unpacked "aidm-$version-windows-x64"
+          if (-not (Test-Path -PathType Container "$package/engine")) { throw "The archive has no $package/engine." }
+          cmd /c "python -I scripts/windows-smoke-test.py $package smoke 2>&1" | Tee-Object -FilePath windows-x64-smoke.log
+          if ($LASTEXITCODE -ne 0) { throw "scripts/windows-smoke-test.py exited with $LASTEXITCODE." }
 
       # Reads the stamp files the SuperBuild's external projects leave in
       # SuperBuild/build and the build log. Prints the list and adds it to
@@ -621,6 +660,7 @@ jobs:
             windows-x64-build.log
             windows-x64-summary.txt
             windows-x64-package.log
+            windows-x64-smoke.log
           if-no-files-found: error
 
       # The archive is a .tar.gz already, so the artifact adds no compression.
