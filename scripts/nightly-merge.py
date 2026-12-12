@@ -15,8 +15,10 @@
 #   - a release dry run on that same head commit succeeded and actually ran
 #     the three image builds, the GPU test and both Windows jobs
 #     (windows-x64, windows-x64-cuda), and each of them passed, not only
-#     skipped. A dry run that skipped the Windows jobs, as dry runs did
-#     before #128, does not count.
+#     skipped. A dry run that skipped either Windows job does not count. A
+#     dry run from before #190 that was started with windows=true and passed
+#     all six jobs counts. A branch whose dry run skipped them updates to
+#     include #190 and gets its dry run on the new head commit.
 # The merge names that head commit (--match-head-commit), so a push after the
 # snapshot makes the merge fail instead of merging unchecked code. Nothing is
 # merged while an issue labelled nightly-failed is open.
