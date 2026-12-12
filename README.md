@@ -4,7 +4,7 @@
 
 AIDM turns aerial and ground images into georeferenced orthophotos, digital elevation models, classified point clouds and textured 3D models. It is forked from [ODX](https://github.com/WebODM/ODX) and keeps ODX's command line, options and output files, so tools that work with ODX work with AIDM.
 
-> **Status: 0.2.0.** Engine 0.2.0 ships with [AIDM API](https://github.com/AIDroneMap/aidm-api) 2.7.0 and [AIDM UI](https://github.com/AIDroneMap/aidm-ui) 0.2.1. In 0.2.0 the GPU image runs feature matching, densification and the sky and background filters on the GPU, and the release test asserts each of them. It makes no performance or accuracy claims yet. The [changelog](CHANGELOG.md) lists what changed and the [roadmap](#roadmap) shows what comes next.
+> **Status: 0.3.0.** Engine 0.3.0 adds the native Windows engine. Next to the Linux images, the release carries two Windows archives, one for the CPU and one for NVIDIA GPUs (see [platforms](#platforms)). [AIDM API](https://github.com/AIDroneMap/aidm-api) 2.8.0 and then [AIDM UI](https://github.com/AIDroneMap/aidm-ui) 0.3.0 follow this release: the API release builds the native Windows package from the two archives. The GPU image runs feature matching, densification and the sky and background filters on the GPU, and the release test asserts each of them. AIDM makes no performance or accuracy claims yet. The [changelog](CHANGELOG.md) lists what changed and the [roadmap](#roadmap) shows what comes next.
 
 **Not a command line person?** [AIDM UI](https://github.com/AIDroneMap/aidm-ui/releases/latest) is the app for pilots. On a Mac with Apple silicon it is a signed app: open it, and its setup screens install this engine and run a sample job.
 
@@ -53,23 +53,23 @@ The GPU image is tested twice: on a machine without a GPU, where it must fall ba
 AIDM runs on Linux, or anywhere Docker runs a Linux container. Pull the image:
 
 ```
-docker pull ghcr.io/aidronemap/aidm:0.2.0
+docker pull ghcr.io/aidronemap/aidm:0.3.0
 ```
 
 Put your images in a folder named `images`, for example `/home/you/datasets/project/images`, and run:
 
 ```
-docker run -ti --rm -v /home/you/datasets:/datasets ghcr.io/aidronemap/aidm:0.2.0 --project-path /datasets project
+docker run -ti --rm -v /home/you/datasets:/datasets ghcr.io/aidronemap/aidm:0.3.0 --project-path /datasets project
 ```
 
-Options are passed after the project name, for example `--dsm --orthophoto-resolution 2`. Run `docker run --rm ghcr.io/aidronemap/aidm:0.2.0 --help` for the full list. Options keep the names they had in ODX, and every one is described in [Engine options](https://aidronemap.dev/engine/options/).
+Options are passed after the project name, for example `--dsm --orthophoto-resolution 2`. Run `docker run --rm ghcr.io/aidronemap/aidm:0.3.0 --help` for the full list. Options keep the names they had in ODX, and every one is described in [Engine options](https://aidronemap.dev/engine/options/).
 
 ### GPU
 
 With an NVIDIA GPU and the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) installed:
 
 ```
-docker run -ti --rm --gpus all -v /home/you/datasets:/datasets ghcr.io/aidronemap/aidm:0.2.0-gpu --project-path /datasets project
+docker run -ti --rm --gpus all -v /home/you/datasets:/datasets ghcr.io/aidronemap/aidm:0.3.0-gpu --project-path /datasets project
 ```
 
 Without `--gpus`, or on a machine without an NVIDIA GPU, the GPU image processes on the CPU.
