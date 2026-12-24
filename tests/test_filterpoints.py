@@ -158,8 +158,66 @@ class TestFilterPointsOutlierLimit(unittest.TestCase):
             with mock.patch.object(point_cloud, 'filter', wraps=point_cloud.filter) as filter_mock:
                 extent, outputs, warnings = self._run_stage(tmpdir, self.survey_points)
 
+            tree = types.ODM_Tree(tmpdir)
+            args = config.config(['--project-path', tmpdir])
+            ref_ply = os.path.join(tmpdir, 'ref_point_cloud.ply')
+            ref_stats = os.path.join(tmpdir, 'ref_point_cloud_stats.json')
+            point_cloud.filter(
+                tree.openmvs_model,
+                ref_ply,
+                ref_stats,
+                standard_deviation=args.pc_filter,
+                sample_radius=args.pc_sample,
+                boundary=None,
+                max_concurrency=args.max_concurrency,
+            )
+
+            with open(tree.filtered_point_cloud, 'rb') as actual, open(ref_ply, 'rb') as expected:
+                self.assertEqual(actual.read(), expected.read())
+            with open(tree.filtered_point_cloud_stats, 'rb') as actual, open(ref_stats, 'rb') as expected:
+                self.assertEqual(actual.read(), expected.read())
+
         self.assertAlmostEqual(extent['minx'], 0.0, places=2)
         self.assertAlmostEqual(extent['maxx'], 45.0, places=2)
+        self.assertNotIn('boundary', outputs)
+        self.assertEqual([w for w in warnings if 'Dropped points more than' in w], [])
+        self.assertIsNone(filter_mock.call_args.kwargs['boundary'])
+
+    def test_diagonal_outlier_cluster_inside_envelope_warns_and_drops(self):
+        # Flight height 50 m -> limit 500 m. Near (450, 450) is ~566 m from (50, 50)
+        # so it lies outside the buffered hull even though x and y stay inside the envelope.
+        diagonal_cluster = _grid_points(450, 450, 6, 5, 0.5, z=0.0)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            extent, outputs, warnings = self._run_stage(
+                tmpdir,
+                self.survey_points + diagonal_cluster,
+            )
+
+        self.assertLess(extent['maxx'], 100.0)
+        self.assertLess(extent['maxy'], 100.0)
+        self.assertNotIn('boundary', outputs)
+
+        outlier_warnings = [w for w in warnings if 'Dropped points more than' in w]
+        self.assertEqual(len(outlier_warnings), 1)
+        self.assertIn('500 m', outlier_warnings[0])
+        self.assertIn('569 m', outlier_warnings[0])
+        self.assertIn('--boundary', outlier_warnings[0])
+        self.assertIn('now ', outlier_warnings[0])
+
+    def test_l_shaped_clean_cloud_passes_no_boundary_and_does_not_warn(self):
+        # Both clusters are 400 m from the camera hull (inside the 500 m limit),
+        # while the empty bbox corner (452.5, 452.0) is outside the limit polygon.
+        east_cluster = _grid_points(450, 20, 6, 5, 0.5, z=0.0)
+        north_cluster = _grid_points(20, 450, 6, 5, 0.5, z=0.0)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with mock.patch.object(point_cloud, 'filter', wraps=point_cloud.filter) as filter_mock:
+                extent, outputs, warnings = self._run_stage(
+                    tmpdir,
+                    self.survey_points + east_cluster + north_cluster,
+                )
+
+        self.assertGreater(extent['maxx'], 449.0)
+        self.assertGreater(extent['maxy'], 449.0)
         self.assertNotIn('boundary', outputs)
         self.assertEqual([w for w in warnings if 'Dropped points more than' in w], [])
         self.assertIsNone(filter_mock.call_args.kwargs['boundary'])

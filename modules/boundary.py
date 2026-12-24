@@ -54,16 +54,15 @@ def extent_contained_in_geometry(extent, geom):
                 return False
     return True
 
-def extent_distance_from_envelope(extent, envelope):
-    """Return the largest XY distance that extent reaches beyond an OGR envelope (minx, maxx, miny, maxy)."""
-    minx, maxx, miny, maxy = envelope
-    return max(
-        0.0,
-        minx - extent['minx'],
-        extent['maxx'] - maxx,
-        miny - extent['miny'],
-        extent['maxy'] - maxy,
-    )
+def extent_distance_from_geometry(extent, geom):
+    """Return the largest XY distance from the four corners of extent to geom."""
+    distances = []
+    for x in (extent['minx'], extent['maxx']):
+        for y in (extent['miny'], extent['maxy']):
+            p = ogr.Geometry(ogr.wkbPoint)
+            p.AddPoint_2D(x, y)
+            distances.append(geom.Distance(p))
+    return max(distances)
 
 def load_boundary(boundary_json, reproject_to_proj4=None):
     if not isinstance(boundary_json, str):

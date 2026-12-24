@@ -192,6 +192,55 @@ def get_extent(input_point_cloud):
     return bounds
 
 
+def get_outside_extent(input_point_cloud, polygon_wkt):
+    """Return the bounding box of points outside polygon_wkt, or None when none lie outside."""
+    fd_pipe, pipe_file = tempfile.mkstemp(suffix='.pipeline.json')
+    os.close(fd_pipe)
+    fd_meta, meta_file = tempfile.mkstemp(suffix='.meta.json')
+    os.close(fd_meta)
+    try:
+        reader_type = 'readers.ply' if input_point_cloud.lower().endswith('.ply') else 'readers.las'
+        pipeline = {
+            'pipeline': [
+                {
+                    'type': reader_type,
+                    'filename': os.path.abspath(input_point_cloud),
+                },
+                {
+                    'type': 'filters.crop',
+                    'polygon': polygon_wkt,
+                    'outside': True,
+                },
+                {
+                    'type': 'filters.stats',
+                    'dimensions': 'X,Y,Z',
+                },
+                {
+                    'type': 'writers.null',
+                },
+            ]
+        }
+        with open(pipe_file, 'w') as f:
+            json.dump(pipeline, f)
+        run('pdal pipeline -i "{0}" --metadata "{1}"'.format(pipe_file, meta_file))
+        with open(meta_file, 'r') as f:
+            meta = json.load(f)
+        stages = meta.get('stages', meta)
+        stats = stages.get('filters.stats', {})
+        if isinstance(stats, list):
+            stats = stats[0] if stats else {}
+        bbox = stats.get('bbox', {}).get('native', {}).get('bbox')
+        if not bbox:
+            return None
+        if any(bbox.get(k) is None for k in ('minx', 'maxx', 'miny', 'maxy', 'minz', 'maxz')):
+            return None
+        return bbox
+    finally:
+        for path in (pipe_file, meta_file):
+            if os.path.exists(path):
+                os.remove(path)
+
+
 def merge(input_point_cloud_files, output_file, rerun=False):
     num_files = len(input_point_cloud_files)
     if num_files == 0:
