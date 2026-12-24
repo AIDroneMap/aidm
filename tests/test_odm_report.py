@@ -14,9 +14,9 @@ from modules import config, system, types
 from stages.odm_report import ODMReport
 
 
-def write_dem(path):
+def write_dem(path, base=0):
     y, x = np.mgrid[0:10, 0:10]
-    data = (x + y).astype(np.float32)
+    data = (x + y + base).astype(np.float32)
     with rasterio.open(
             path, "w", driver="GTiff", width=10, height=10, count=1,
             dtype="float32", nodata=-9999, crs="EPSG:32617",
@@ -45,6 +45,7 @@ class FakeReport:
         os.makedirs(stats_dir, exist_ok=True)
         with open(os.path.join(stats_dir, filename), "wb") as f:
             f.write(b"%PDF-1.4\n")
+            f.write(json.dumps(self.odm_stats).encode())
 
 
 class TestODMReportDemPreview(unittest.TestCase):
@@ -112,6 +113,13 @@ class TestODMReportDemPreview(unittest.TestCase):
             stage.process(self.args, outputs)
         return [c.args[0] for c in warn.call_args_list if c.args]
 
+    def reported_dsm_range(self):
+        """Run the report stage, return min and max of the DSM from the report."""
+        self.run_report(self.make_fake_run([]))
+        with open(os.path.join(self.tree.odm_report, "report.pdf"), "rb") as f:
+            stats = json.loads(f.read().split(b"\n", 1)[1])["dsm_statistics"]
+        return stats["min"], stats["max"]
+
     def make_fake_run(self, commands, fail_dsm_step=None):
         def fake_run(cmd):
             commands.append(cmd)
@@ -166,6 +174,13 @@ class TestODMReportDemPreview(unittest.TestCase):
             "dtm.preview.tif.aux.xml",
             "dtm.tif",
         ])
+
+    def test_rerun_reports_statistics_of_new_dem(self):
+        self.assertEqual(self.reported_dsm_range(), (0, 18))
+
+        write_dem(self.dsm_file, base=100)
+        self.args.rerun = "odm_report"
+        self.assertEqual(self.reported_dsm_range(), (100, 118))
 
     def test_hillshade_failure_skips_dsm_preview_and_finishes(self):
         stale_dsm_png = os.path.join(self.stats_dir, "dsm.png")

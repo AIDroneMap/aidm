@@ -122,13 +122,6 @@ class ODMOpenSfMStage(types.ODM_Stage):
             octx.update_config({'undistorted_image_max_size': outputs['undist_image_max_size']})
             octx.touch(updated_config_flag_file)
 
-        # OpenSfM has no default for the width of the views it cuts a panorama
-        # into. Written on every run, not behind the flag file, so that a
-        # project that stopped without it can continue.
-        panorama_view_width = octx.panorama_view_width(outputs['undist_image_max_size'])
-        if panorama_view_width is not None:
-            octx.update_config({'depthmap_resolution': panorama_view_width})
-
         # Undistorted images will be used for texturing / MVS
 
         alignment_info = None
@@ -215,7 +208,7 @@ class ODMOpenSfMStage(types.ODM_Stage):
 
             undistort_pipeline.append(align_to_primary_band)
 
-        octx.convert_and_undistort(self.rerun(), undistort_callback, image_list_override)
+        octx.convert_and_undistort(outputs['undist_image_max_size'], self.rerun(), undistort_callback, image_list_override)
 
         self.update_progress(95)
 
@@ -224,7 +217,7 @@ class ODMOpenSfMStage(types.ODM_Stage):
 
             # Undistort primary band and write undistorted 
             # reconstruction.json, tracks.csv
-            octx.convert_and_undistort(self.rerun(), undistort_callback, runId='primary')
+            octx.convert_and_undistort(outputs['undist_image_max_size'], self.rerun(), undistort_callback, runId='primary')
 
         if not io.file_exists(tree.opensfm_reconstruction_nvm) or self.rerun():
             octx.run('export_visualsfm --points')
