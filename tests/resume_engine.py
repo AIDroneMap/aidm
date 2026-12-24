@@ -98,9 +98,8 @@ def two_bands():
 
     types.ODM_Reconstruction.detect_multi_camera = detect_multi_camera
     multispectral.compute_band_maps = band_maps
-    multispectral.compute_alignment_matrices = lambda *args, **kwargs: {
-        "Red": {"warp_matrix": "matrix", "dimension": "size"}}
-    multispectral.align_image = lambda image, matrix, dimension: "%s aligned with %s" % (image, matrix)
+    multispectral.compute_band_alignment = lambda *args, **kwargs: {
+        "Red": lambda photo, image: "%s aligned as %s" % (image, photo.band_name)}
 
 
 class Engine:
