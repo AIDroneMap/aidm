@@ -60,7 +60,7 @@ def max_point_distance_from_geometry(points, geom):
     if len(points) == 0:
         return 0.0
 
-    geom_type = ogr.wkbFlatten(geom.GetGeometryType())
+    geom_type = ogr.GT_Flatten(geom.GetGeometryType())
     if geom_type == ogr.wkbPoint:
         vx, vy = geom.GetX(), geom.GetY()
         dx = points[:, 0] - vx
