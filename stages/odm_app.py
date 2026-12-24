@@ -22,9 +22,11 @@ from stages.odm_postprocess import ODMPostProcess
 
 
 class ODMApp:
-    def __init__(self, args):
+    def __init__(self, args, journal=None, options_changed=False):
         """
         Initializes the application and defines the application pipeline stages
+        :param journal RunJournal that has been started for this run
+        :param options_changed True if the options are not those of the last run
         """
         json_log_paths = [os.path.join(args.project_path, "log.json")]
 
@@ -55,6 +57,13 @@ class ODMApp:
         postprocess = ODMPostProcess('odm_postprocess', args, progress=100.0)
         
 
+        self.journal = journal
+        self.stages = [dataset, split, merge, opensfm, openmvs, filterpoints, meshing, texturing,
+                       georeferencing, dem, orthophoto, report, postprocess]
+        for stage in self.stages:
+            stage.journal = journal
+            stage.options_changed = options_changed
+
         # Normal pipeline
         self.first_stage = dataset
 
@@ -77,8 +86,22 @@ class ODMApp:
             .connect(report) \
             .connect(postprocess)
                 
+    def discard_stale(self):
+        """
+        Deletes what the last run left unfinished, and everything made from it
+        """
+        if self.journal is None or not self.journal.stale:
+            return
+
+        log.INFO("Deleting the results of these stages, they will run again: %s" % ", ".join(self.journal.stale))
+        for stage in self.stages:
+            if stage.name in self.journal.stale:
+                stage.discard()
+        self.journal.discarded()
+
     def execute(self):
         try:
+            self.discard_stale()
             self.first_stage.run()
             log.logger.log_json_success()
             return 0

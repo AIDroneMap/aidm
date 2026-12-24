@@ -10,45 +10,20 @@ from modules import gsd
 from modules.boundary import boundary_offset, compute_boundary_from_shots
 
 class ODMFilterPoints(types.ODM_Stage):
+    writes = ["odm_filterpoints"]
+
     def process(self, args, outputs):
         tree = outputs['tree']
         reconstruction = outputs['reconstruction']
 
         if not os.path.exists(tree.odm_filterpoints): system.mkdir_p(tree.odm_filterpoints)
 
-        inputPointCloud = ""
-        
         # check if reconstruction was done before
         if not io.file_exists(tree.filtered_point_cloud) or self.rerun():
-            if args.fast_orthophoto:
-                inputPointCloud = os.path.join(tree.opensfm, 'reconstruction.ply')
-            else:
-                inputPointCloud = tree.openmvs_model
+            inputPointCloud = self.input_point_cloud(args, tree)
 
-            # Check if we need to compute boundary
-            if args.auto_boundary:
-                if reconstruction.is_georeferenced():
-                    if not 'boundary' in outputs:
-                        boundary_distance = None
+            self.compute_boundary(args, outputs)
 
-                        if args.auto_boundary_distance > 0:
-                            boundary_distance = args.auto_boundary_distance
-                        else:
-                            avg_gsd = gsd.opensfm_reconstruction_average_gsd(tree.opensfm_reconstruction)
-                            if avg_gsd is not None:
-                                boundary_distance = avg_gsd * 100 # 100 is arbitrary
-                            
-                        if boundary_distance is not None:
-                            outputs['boundary'] = compute_boundary_from_shots(tree.opensfm_reconstruction, boundary_distance, reconstruction.get_proj_offset())
-                            if outputs['boundary'] is None:
-                                log.WARNING("Cannot compute boundary from camera shots")
-                        else:
-                            log.WARNING("Cannot compute boundary (GSD cannot be estimated)")
-                    else:
-                        log.WARNING("--auto-boundary set but so is --boundary, will use --boundary")
-                else:
-                    log.WARNING("Not a georeferenced reconstruction, will ignore --auto-boundary")
-                    
             point_cloud.filter(inputPointCloud, tree.filtered_point_cloud, tree.filtered_point_cloud_stats,
                                 standard_deviation=args.pc_filter, 
                                 sample_radius=args.pc_sample,
@@ -65,7 +40,46 @@ class ODMFilterPoints(types.ODM_Stage):
         else:
             log.WARNING('Found a valid point cloud file in: %s' %
                             tree.filtered_point_cloud)
-        
-        if args.optimize_disk_space and inputPointCloud:
-            if os.path.isfile(inputPointCloud):
-                os.remove(inputPointCloud)
+
+    def pass_over(self, args, outputs):
+        # The georeferencing stage takes its cropping area from this boundary
+        self.compute_boundary(args, outputs)
+
+    def compute_boundary(self, args, outputs):
+        """Set outputs['boundary'] from the camera shots, for --auto-boundary"""
+        tree = outputs['tree']
+        reconstruction = outputs['reconstruction']
+
+        if args.auto_boundary:
+            if reconstruction.is_georeferenced():
+                if not 'boundary' in outputs:
+                    boundary_distance = None
+
+                    if args.auto_boundary_distance > 0:
+                        boundary_distance = args.auto_boundary_distance
+                    else:
+                        avg_gsd = gsd.opensfm_reconstruction_average_gsd(tree.opensfm_reconstruction)
+                        if avg_gsd is not None:
+                            boundary_distance = avg_gsd * 100 # 100 is arbitrary
+
+                    if boundary_distance is not None:
+                        outputs['boundary'] = compute_boundary_from_shots(tree.opensfm_reconstruction, boundary_distance, reconstruction.get_proj_offset())
+                        if outputs['boundary'] is None:
+                            log.WARNING("Cannot compute boundary from camera shots")
+                    else:
+                        log.WARNING("Cannot compute boundary (GSD cannot be estimated)")
+                else:
+                    log.WARNING("--auto-boundary set but so is --boundary, will use --boundary")
+            else:
+                log.WARNING("Not a georeferenced reconstruction, will ignore --auto-boundary")
+
+    def input_point_cloud(self, args, tree):
+        if args.fast_orthophoto:
+            return os.path.join(tree.opensfm, 'reconstruction.ply')
+        else:
+            return tree.openmvs_model
+
+    def free_disk_space(self, args, outputs):
+        inputPointCloud = self.input_point_cloud(args, outputs['tree'])
+        if os.path.isfile(inputPointCloud):
+            os.remove(inputPointCloud)

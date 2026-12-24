@@ -1,12 +1,15 @@
 import io
+import math
 import os
 import struct
 import tempfile
 import unittest
 
+import numpy as np
 import piexif
 from PIL import Image
 
+from modules.geo import GeoEntry
 from modules.photo import ODM_Photo, XMP_PREFIX_SIZE, find_xmp_packet, normalize_xmp_tags
 
 START = b'<x:xmpmeta'
@@ -592,6 +595,152 @@ class TestXmpNormalization(unittest.TestCase):
         photo = load_photo(self.tmpdir.name, 'empty_rtk_lon.jpg', xmp, exif)
         self.assertAlmostEqual(photo.gps_xy_stddev, 1.0)
         self.assertAlmostEqual(photo.gps_z_stddev, 2.0)
+
+
+# One place in each quadrant of the globe, and one at 90 degrees west
+PLACES = ((45.0, 9.0), (45.0, -93.0), (-33.0, 151.0), (-23.0, -46.0), (10.0, -90.0))
+
+DOWN = (0.0, 0.0, -1.0)
+NORTH = (0.0, 1.0, 0.0)
+EAST = (1.0, 0.0, 0.0)
+SOUTH = (0.0, -1.0, 0.0)
+WEST = (-1.0, 0.0, 0.0)
+
+
+def camera_axes(photo):
+    """
+    Return the viewing direction and the direction of the top of the image, as
+    east, north, up vectors, from the omega, phi and kappa of a photo.
+    """
+    o, p, k = (math.radians(a) for a in (photo.omega, photo.phi, photo.kappa))
+    rx = np.array([[1, 0, 0], [0, math.cos(o), -math.sin(o)], [0, math.sin(o), math.cos(o)]])
+    ry = np.array([[math.cos(p), 0, math.sin(p)], [0, 1, 0], [-math.sin(p), 0, math.cos(p)]])
+    rz = np.array([[math.cos(k), -math.sin(k), 0], [math.sin(k), math.cos(k), 0], [0, 0, 1]])
+    camera_to_world = rx @ ry @ rz
+    return -camera_to_world[:, 2], camera_to_world[:, 1]
+
+
+def tilted(direction, degrees):
+    """Unit vector that looks the given degrees away from straight down, towards direction."""
+    t = math.radians(degrees)
+    return math.cos(t) * np.array(DOWN) + math.sin(t) * np.array(direction)
+
+
+class TestCameraAngles(unittest.TestCase):
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmpdir.cleanup)
+
+    def photo(self, tags, make='DJI', model='M3M', place=PLACES[0]):
+        tags = {'drone-dji:Latitude': place[0], 'drone-dji:Longitude': place[1],
+                'drone-dji:AbsoluteAltitude': '300.0', **tags}
+        return load_photo(self.tmpdir.name, 'angles.jpg', build_xmp_packet((tags, {})), make_exif(make, model))
+
+    def dji(self, gimbal, flight_yaw=None, **kwargs):
+        tags = dict(zip(('drone-dji:GimbalYawDegree', 'drone-dji:GimbalPitchDegree', 'drone-dji:GimbalRollDegree'), gimbal))
+        if flight_yaw is not None:
+            tags['drone-dji:FlightYawDegree'] = flight_yaw
+        return self.photo({k: v for k, v in tags.items() if v is not None}, **kwargs)
+
+    def camera(self, yaw, pitch, roll, make='Example', **kwargs):
+        return self.photo({'Camera:Yaw': yaw, 'Camera:Pitch': pitch, 'Camera:Roll': roll}, make=make, **kwargs)
+
+    def check(self, photo, view, top=None, degrees=0.1):
+        actual_view, actual_top = camera_axes(photo)
+        tolerance = math.radians(degrees)
+        np.testing.assert_allclose(actual_view, view, atol=tolerance)
+        if top is not None:
+            np.testing.assert_allclose(actual_top, top, atol=tolerance)
+
+    def test_nadir_everywhere(self):
+        for place in PLACES:
+            for yaw, top in ((0, NORTH), (90, EAST), (180, SOUTH), (270, WEST)):
+                with self.subTest(place=place, yaw=yaw):
+                    self.check(self.camera(yaw, 0, 0, place=place), DOWN, top)
+                    self.check(self.dji((yaw, -90, 0), yaw, place=place), DOWN, top)
+            with self.subTest(place=place):
+                self.assertAlmostEqual(self.camera(0, 0, 0, place=place).kappa, 0, delta=0.1)
+
+    def test_tilted_everywhere(self):
+        for place in PLACES:
+            for yaw, direction in ((0, NORTH), (90, EAST), (180, SOUTH), (270, WEST)):
+                with self.subTest(place=place, yaw=yaw):
+                    self.check(self.camera(yaw, 45, 0, place=place), tilted(direction, 45))
+                    self.check(self.dji((yaw, -45, 0), yaw, place=place), tilted(direction, 45))
+
+    def test_gimbal_roll_180_looks_down(self):
+        # Two consecutive photos of one flight line, as a Mavic 3M wrote them.
+        # The images show that the top of both points along the flight, west.
+        rolled = self.dji((90.1, -90.0, 180.0), -90.6)
+        level = self.dji((-90.6, -89.9, 0.0), -90.9)
+        self.check(rolled, DOWN, WEST, degrees=1)
+        self.check(level, DOWN, WEST, degrees=1)
+        self.assertEqual((rolled.yaw, rolled.pitch, rolled.roll), (90.1, 0.0, 180.0))
+
+    def test_gimbal_roll_turns_around_the_viewing_axis(self):
+        for roll in (-90, 0, 90, 180):
+            with self.subTest(roll=roll):
+                self.check(self.dji((90, -70, roll), 0), tilted(EAST, 20))
+        self.check(self.dji((0, -90, 90), 0), DOWN, EAST)
+
+    def test_gimbal_yaw_wins_over_flight_yaw(self):
+        for make in ('DJI', 'Hasselblad'):
+            with self.subTest(make=make):
+                photo = self.dji((90, -45, 0), 0, make=make)
+                self.assertEqual((photo.yaw, photo.pitch, photo.roll), (90, 45, 0))
+                self.check(photo, tilted(EAST, 45))
+
+    def test_gimbal_tags_split_over_blocks(self):
+        place = {'drone-dji:Latitude': '45', 'drone-dji:Longitude': '9', 'drone-dji:FlightYawDegree': '0'}
+        xmp = build_xmp_packet(
+            (place, {}),
+            ({'drone-dji:GimbalYawDegree': '90'}, {}),
+            ({'drone-dji:GimbalPitchDegree': '-45', 'drone-dji:GimbalRollDegree': '180'}, {}),
+        )
+        self.check(load_photo(self.tmpdir.name, 'split.jpg', xmp, make_exif('DJI', 'M3M')), tilted(EAST, 45))
+
+    def test_without_gimbal_yaw_uses_flight_yaw(self):
+        # Some small DJI models write 0 for a gimbal yaw that they do not know
+        for gimbal_yaw in (None, '+0.00', 'unknown'):
+            with self.subTest(gimbal_yaw=gimbal_yaw):
+                photo = self.dji((gimbal_yaw, -45, 0), 90)
+                self.assertEqual((photo.yaw, photo.pitch, photo.roll), (90, 45, 0))
+                self.check(photo, tilted(EAST, 45))
+
+    def test_gimbal_yaw_zero_with_roll_is_a_measurement(self):
+        self.check(self.dji((0, -90, 180), 180), DOWN, SOUTH)
+
+    def test_camera_tags_roll_and_sensefly_sign(self):
+        # The right side of the camera goes down, so the view turns to the left
+        self.check(self.camera(0, 0, 10), tilted(WEST, 10))
+        sensefly = self.camera(0, 0, 10, make='senseFly')
+        self.assertEqual(sensefly.roll, -10)
+        self.check(sensefly, tilted(EAST, 10))
+
+    def test_geo_entry_replaces_gimbal_angles(self):
+        photo = self.dji((90.1, -90.0, 180.0), -90.6)
+        photo.update_with_geo_entry(GeoEntry('angles.jpg', -93.0, 45.0, 300.0, 90, 45, 0))
+        photo.compute_opk()
+        self.assertEqual((photo.yaw, photo.pitch, photo.roll), (90, 45, 0))
+        self.check(photo, tilted(EAST, 45))
+        photo.update_with_geo_entry(GeoEntry('angles.jpg', -93.0, 45.0, 300.0, 0, 0, 10))
+        photo.compute_opk()
+        self.check(photo, tilted(WEST, 10))
+
+    def test_geo_entry_without_angles_keeps_gimbal_angles(self):
+        photo = self.dji((90, -45, 180), 0)
+        photo.update_with_geo_entry(GeoEntry('angles.jpg', -93.0, 45.0, 300.0))
+        photo.compute_opk()
+        self.check(photo, tilted(EAST, 45))
+
+    def test_pitch_is_the_tilt_from_nadir(self):
+        # stages/dataset.py makes sky masks for photos with abs(pitch) above 20
+        for gimbal_pitch, tilt in ((-90, 0), (-71, 19), (-69, 21), (0, 90)):
+            for roll in (0, 180):
+                with self.subTest(gimbal_pitch=gimbal_pitch, roll=roll):
+                    photo = self.dji((90, gimbal_pitch, roll), 90)
+                    self.assertEqual(photo.pitch, tilt)
+                    self.check(photo, tilted(EAST, tilt))
 
 
 if __name__ == '__main__':

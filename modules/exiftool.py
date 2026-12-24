@@ -5,7 +5,6 @@ import base64
 from rasterio.io import MemoryFile
 from modules.system import run
 from modules import log
-from modules.utils import double_quote
 
 def extract_raw_thermal_image_data(image_path):
     try:
@@ -13,7 +12,8 @@ def extract_raw_thermal_image_data(image_path):
         os.close(f)
 
         try:
-            output = run("exiftool -b -x ThumbnailImage -x PreviewImage -j \"%s\" > \"%s\"" % (image_path, tmp_file_path), quiet=True)
+            with open(tmp_file_path, 'wb') as f:
+                run(["exiftool", "-b", "-x", "ThumbnailImage", "-x", "PreviewImage", "-j", image_path], quiet=True, stdout=f)
 
             with open(tmp_file_path) as f:
                 j = json.loads(f.read())

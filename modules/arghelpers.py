@@ -37,15 +37,16 @@ def save_opts(opts_json, args):
     except Exception as e:
         log.WARNING("Cannot save options to %s: %s" % (opts_json, str(e)))
 
-def compare_args(opts_json, args, rerun_stages):
-    if not os.path.isfile(opts_json):
+def compare_args(opts_json, args, rerun_stages, prev_args=None):
+    if prev_args is None and not os.path.isfile(opts_json):
         return {}
 
     try:
         diff = {}
 
-        with open(opts_json, "r", encoding="utf-8") as f:
-            prev_args = json.loads(f.read())
+        if prev_args is None:
+            with open(opts_json, "r", encoding="utf-8") as f:
+                prev_args = json.loads(f.read())
         cur_args = args_to_dict(args)
 
         for opt in cur_args:
@@ -60,10 +61,12 @@ def compare_args(opts_json, args, rerun_stages):
     except:
         return {}
 
-def find_rerun_stage(opts_json, args, rerun_stages, processopts):
-    # Find the proper rerun stage if one is not explicitly set
+def find_rerun_stage(opts_json, args, rerun_stages, processopts, prev_args=None):
+    # Find the proper rerun stage if one is not explicitly set.
+    # prev_args are the options of a run that did not end, opts_json holds
+    # those of the last run that ended well
     if not ('rerun_is_set' in args or 'rerun_from_is_set' in args or 'rerun_all_is_set' in args):
-        args_diff = compare_args(opts_json, args, rerun_stages)
+        args_diff = compare_args(opts_json, args, rerun_stages, prev_args)
         if args_diff:
             if 'split_is_set' in args:
                 return processopts[processopts.index('dataset'):], args_diff

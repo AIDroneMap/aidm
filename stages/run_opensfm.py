@@ -12,6 +12,7 @@ from modules import point_cloud
 from modules import types
 from modules.utils import get_depthmap_resolution
 from modules.osfm import OSFMContext
+from modules.journal import remove
 from modules import multispectral
 from modules import thermal
 from modules import nvm
@@ -20,6 +21,54 @@ from modules.photo import find_largest_photo
 from opensfm.undistort import add_image_format_extension
 
 class ODMOpenSfMStage(types.ODM_Stage):
+    writes = ["cameras.json"]
+    has_steps = True
+
+    def is_finished(self):
+        # A changed option can ask for files that the finished stage did not
+        # write. Without them it looks at what it has, as after a finished run.
+        octx = OSFMContext(self.path("opensfm"))
+        has_stats = self.args.skip_report or os.path.isfile(octx.path("stats", "stats.json"))
+        has_sparse = not self.args.fast_orthophoto or \
+                     os.path.isfile(octx.path("reconstruction.ply")) or \
+                     (self.next_stage is not None and self.next_stage.is_finished())
+        return super().is_finished() and has_stats and has_sparse
+
+    def discard(self):
+        octx = OSFMContext(self.path("opensfm"))
+        if self.journal.has_step("submodels") or os.path.isfile(octx.path("split_done.txt")):
+            # The folder belongs to the split stage of a split job
+            return
+        super().discard()
+        octx.discard_unfinished(self.journal)
+
+    def pass_over(self, args, outputs):
+        octx = OSFMContext(outputs['tree'].opensfm)
+        if self.stop_at_reconstruction(octx):
+            return
+        self.set_undistorted_size(args, outputs)
+
+    def stop_at_reconstruction(self, octx):
+        # If we find a special flag file for split/merge we stop right here
+        flag_file = octx.path("split_merge_stop_at_reconstruction.txt")
+        if os.path.exists(flag_file):
+            log.INFO("Stopping OpenSfM early because we found: %s" % flag_file)
+            self.next_stage = None
+            return True
+        return False
+
+    def set_undistorted_size(self, args, outputs):
+        tree = outputs['tree']
+        reconstruction = outputs['reconstruction']
+        photos = reconstruction.photos
+
+        # Make sure it's capped by the depthmap-resolution arg,
+        # since the undistorted images are used for MVS
+        outputs['undist_image_max_size'] = max(
+            gsd.image_max_size(photos, args.orthophoto_resolution, tree.opensfm_reconstruction, ignore_gsd=args.ignore_gsd, has_gcp=reconstruction.has_gcp()),
+            get_depthmap_resolution(args, photos)
+        )
+
     def process(self, args, outputs):
         tree = outputs['tree']
         reconstruction = outputs['reconstruction']
@@ -28,7 +77,7 @@ class ODMOpenSfMStage(types.ODM_Stage):
         if not photos:
             raise system.ExitException('Not enough photos in photos array to start OpenSfM')
 
-        octx = OSFMContext(tree.opensfm)
+        octx = OSFMContext(tree.opensfm, self.journal)
         octx.setup(args, tree.dataset_raw, photos, reconstruction=reconstruction, rerun=self.rerun())
         octx.photos_to_metadata(photos, args.rolling_shutter, args.rolling_shutter_readout, args.gps_accuracy, self.rerun())
         self.update_progress(20)
@@ -36,24 +85,11 @@ class ODMOpenSfMStage(types.ODM_Stage):
         self.update_progress(30)
         octx.create_tracks(self.rerun())
         octx.reconstruct(args.sfm_algorithm, args.rolling_shutter, reconstruction.is_georeferenced() and (not args.sfm_no_partial), self.rerun())
+        octx.finish_step("reconstruction")
         octx.extract_cameras(tree.path("cameras.json"), self.rerun())
         self.update_progress(70)
 
-        def cleanup_disk_space():
-            if args.optimize_disk_space:
-                for folder in ["features", "matches", "reports"]:
-                    folder_path = octx.path(folder)
-                    if os.path.exists(folder_path):
-                        if os.path.islink(folder_path):
-                            os.unlink(folder_path)
-                        else:
-                            shutil.rmtree(folder_path)
-
-        # If we find a special flag file for split/merge we stop right here
-        if os.path.exists(octx.path("split_merge_stop_at_reconstruction.txt")):
-            log.INFO("Stopping OpenSfM early because we found: %s" % octx.path("split_merge_stop_at_reconstruction.txt"))
-            self.next_stage = None
-            cleanup_disk_space()
+        if self.stop_at_reconstruction(octx):
             return
 
         # Stats are computed in the local CRS (before geoprojection)
@@ -80,12 +116,7 @@ class ODMOpenSfMStage(types.ODM_Stage):
 
         updated_config_flag_file = octx.path('updated_config.txt')
 
-        # Make sure it's capped by the depthmap-resolution arg,
-        # since the undistorted images are used for MVS
-        outputs['undist_image_max_size'] = max(
-            gsd.image_max_size(photos, args.orthophoto_resolution, tree.opensfm_reconstruction, ignore_gsd=args.ignore_gsd, has_gcp=reconstruction.has_gcp()),
-            get_depthmap_resolution(args, photos)
-        )
+        self.set_undistorted_size(args, outputs)
 
         if not io.file_exists(updated_config_flag_file) or self.rerun():
             octx.update_config({'undistorted_image_max_size': outputs['undist_image_max_size']})
@@ -236,23 +267,22 @@ class ODMOpenSfMStage(types.ODM_Stage):
             else:
                 log.WARNING("Found a valid PLY reconstruction in %s" % output_file)
 
-        cleanup_disk_space()
+    def free_disk_space(self, args, outputs):
+        octx = OSFMContext(outputs['tree'].opensfm)
 
-        if args.optimize_disk_space:
-            os.remove(octx.path("tracks.csv"))
-            if io.file_exists(octx.recon_backup_file()):
-                os.remove(octx.recon_backup_file())
+        for folder in ["features", "matches", "reports"]:
+            remove(octx.path(folder))
 
-            if io.dir_exists(octx.path("undistorted", "depthmaps")):
-                files = glob.glob(octx.path("undistorted", "depthmaps", "*.npz"))
-                for f in files:
-                    os.remove(f)
+        if self.stop_at_reconstruction(octx):
+            return
 
-            # Keep these if using OpenMVS
-            if args.fast_orthophoto:
-                files = [octx.path("undistorted", "tracks.csv"),
-                         octx.path("undistorted", "reconstruction.json")
-                        ]
-                for f in files:
-                    if os.path.exists(f):
-                        os.remove(f)
+        files = [octx.path("tracks.csv"), octx.recon_backup_file()]
+        files += glob.glob(octx.path("undistorted", "depthmaps", "*.npz"))
+
+        # Keep these if using OpenMVS
+        if args.fast_orthophoto:
+            files += [octx.path("undistorted", "tracks.csv"),
+                      octx.path("undistorted", "reconstruction.json")]
+
+        for f in files:
+            remove(f)

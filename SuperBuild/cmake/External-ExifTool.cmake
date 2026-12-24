@@ -38,6 +38,7 @@ externalproject_add(${_proj_name}
     #--Download step--------------
     DOWNLOAD_DIR      ${SB_DOWNLOAD_DIR}
     URL               https://github.com/exiftool/exiftool/archive/refs/tags/12.62.zip
+    URL_HASH          SHA256=640971bb312a270020cd35aef6ce5c6201f78dd9fddb271d79a32151d78f32b8
     UPDATE_COMMAND    ""
     CONFIGURE_COMMAND ""
     BUILD_IN_SOURCE 1

@@ -9,6 +9,7 @@ ExternalProject_Add(${_proj_name}
   #--Download step--------------
   DOWNLOAD_DIR      ${SB_DOWNLOAD_DIR}/${_proj_name}
   URL               https://github.com/abseil/abseil-cpp/archive/refs/tags/20260107.1.zip
+  URL_HASH          SHA256=05597c3c532197690a31ebad50a7c9c3fb682d3c5a681b20eb03655ffb4e9483
   #--Update/Patch step----------
   UPDATE_COMMAND    ""
   #--Configure step-------------
