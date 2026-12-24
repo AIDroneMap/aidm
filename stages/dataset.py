@@ -1,8 +1,8 @@
 import os
-import re
 import json
 
 from modules import context
+from modules import image_files
 from modules import io
 from modules import types
 from modules.photo import PhotoCorruptedException, sanitize_band_name
@@ -12,6 +12,7 @@ from modules.geo import GeoFile
 from shutil import copyfile
 from modules import progress
 from modules import boundary
+from modules.journal import write_atomic
 from modules import ai
 from modules.skyremoval.skyfilter import SkyFilter
 from modules.bgfilter import BgFilter
@@ -62,13 +63,9 @@ class ODMLoadDatasetStage(types.ODM_Stage):
         # frames.json is written after the last video frame. Without it, the
         # frames in the images folder are what a stopped extraction left there.
         images_dir = self.path("images")
-        if os.path.isdir(images_dir) and not os.path.isfile(os.path.join(images_dir, "frames.json")):
-            for f in os.listdir(images_dir):
-                name, ext = os.path.splitext(f)
-                if ext.lower() in context.supported_video_extensions:
-                    for frame in os.listdir(images_dir):
-                        if re.fullmatch(re.escape(name) + r"_\d+_\d+\.jpg", frame):
-                            os.remove(os.path.join(images_dir, frame))
+        if os.path.isdir(images_dir) and not os.path.isfile(os.path.join(images_dir, image_files.FRAMES_FILENAME)):
+            for frame in image_files.video_frames(images_dir):
+                os.remove(os.path.join(images_dir, frame))
 
     def pass_over(self, args, outputs):
         # Loads what the stage saved
@@ -88,16 +85,12 @@ class ODMLoadDatasetStage(types.ODM_Stage):
             except Exception as e:
                 log.WARNING("Cannot write benchmark file: %s" % str(e))
 
-        def valid_filename(filename, supported_extensions):
-            (pathfn, ext) = os.path.splitext(filename)
-            return ext.lower() in supported_extensions and pathfn[-5:] != "_mask"
-
         # Get supported images from dir
         def get_images(in_dir):
             entries = os.listdir(in_dir)
             valid, rejects = [], []
             for f in entries:
-                if valid_filename(f, context.supported_extensions):
+                if image_files.is_source(f, context.supported_extensions):
                     valid.append(f)
                 else:
                     rejects.append(f)
@@ -105,7 +98,7 @@ class ODMLoadDatasetStage(types.ODM_Stage):
 
         def search_video_files(in_dir):
             entries = os.listdir(in_dir)
-            return [os.path.join(in_dir, f) for f in entries if valid_filename(f, context.supported_video_extensions)]
+            return [os.path.join(in_dir, f) for f in entries if image_files.is_source(f, context.supported_video_extensions)]
 
         def find_mask(photo_path, masks):
             (pathfn, ext) = os.path.splitext(os.path.basename(photo_path))
@@ -131,36 +124,55 @@ class ODMLoadDatasetStage(types.ODM_Stage):
 
         # check if we rerun cell or not
         images_database_file = os.path.join(tree.root_path, 'images.json')
+        record = image_files.load(tree.root_path)
+        # Before the images are read, so that the next start notices a file that comes later
+        source_files = image_files.scan(images_dir)
         if not io.file_exists(images_database_file) or self.rerun():
             if not os.path.exists(images_dir):
                 raise system.ExitException("There are no images in %s! Make sure that your project path and dataset name is correct. The current is set to: %s" % (images_dir, args.project_path))
 
+            changes = image_files.compare(record, source_files)
+            made_masks = dict(record["masks"]) if record is not None else {}
+
+            def remove_made_mask(filename):
+                # A mask with another size than the engine recorded is one of the user
+                mask = os.path.splitext(filename)[0] + "_mask.png"
+                mask_path = os.path.join(images_dir, mask)
+                size = made_masks.pop(mask, None)
+                if size is not None and image_files.file_size(mask_path) == size:
+                    os.remove(mask_path)
+
+            # A mask that the engine made for another image does not fit the new one
+            for f in changes.removed + changes.replaced:
+                remove_made_mask(f)
+
             # Check if we need to extract video frames
-            frames_db_file = os.path.join(images_dir, 'frames.json')
-            if not os.path.exists(frames_db_file) or self.rerun():
+            frames_db_file = os.path.join(images_dir, image_files.FRAMES_FILENAME)
+            videos_changed = changes.has_video()
+            # A stop while old frames were removed leaves a list with missing files
+            frames_missing = any(not os.path.isfile(os.path.join(images_dir, f)) for f in image_files.video_frames(images_dir))
+            extract_again = self.rerun() or videos_changed or frames_missing
+            if not os.path.exists(frames_db_file) or extract_again:
                 video_files = search_video_files(images_dir)
 
                 # If we're re-running the pipeline, and frames have been extracted during a previous run
                 # we need to remove those before re-extracting them
-                if len(video_files) > 0 and os.path.exists(frames_db_file) and self.rerun():
+                if (len(video_files) > 0 or videos_changed) and os.path.exists(frames_db_file):
                     log.INFO("Re-run, removing previously extracted video frames")
-                    frames = []
-                    try:
-                        with open(frames_db_file, 'r') as f:
-                            frames = json.loads(f.read())
-                    except Exception as e:
-                        log.WARNING("Cannot check previous video extraction: %s" % str(e))
-
-                    for f in frames:
+                    for f in image_files.video_frames(images_dir):
+                        remove_made_mask(f)
                         fp = os.path.join(images_dir, f)
                         if os.path.isfile(fp):
                             os.remove(fp)
+
+                    # Last, because a stopped extraction is known by the missing list
+                    os.remove(frames_db_file)
                 
                 if len(video_files) > 0:
                     log.INFO("Found video files (%s), extracting frames" % len(video_files))
 
                     for f in video_files:
-                        extract_subtitles(f, overwrite=self.rerun())
+                        extract_subtitles(f, overwrite=extract_again)
 
                     try:
                         v2d = Video2Dataset(input=video_files, 
@@ -169,8 +181,7 @@ class ODMLoadDatasetStage(types.ODM_Stage):
                                             limit=args.video_limit)
                         frames = v2d.ProcessVideo()
 
-                        with open(frames_db_file, 'w') as f:
-                            f.write(json.dumps([os.path.basename(f) for f in frames]))
+                        write_atomic(frames_db_file, json.dumps([os.path.basename(f) for f in frames]))
                     except Exception as e:
                         log.WARNING("Could not extract video frames: %s" % str(e))
 
@@ -320,11 +331,26 @@ class ODMLoadDatasetStage(types.ODM_Stage):
 
                 # Save image database for faster restart
                 save_images_database(photos, images_database_file)
+
+                # Remember the files that the results are made from. After these
+                # options, later stages can still hold results of the old images.
+                keeps_results = 'rerun_is_set' in args or \
+                    ('rerun_from_is_set' in args and self.last_stage().name != args.end_with)
+                if record is not None and keeps_results:
+                    source_files = record["files"]
+                given_masks = set(masks.values())
+                made_masks.update({p.mask: image_files.file_size(os.path.join(images_dir, p.mask))
+                                   for p in photos if p.mask is not None and p.mask not in given_masks})
+                image_files.save(tree.root_path, source_files, made_masks)
             else:
                 raise system.ExitException('Not enough supported images in %s' % images_dir)
         else:
             # We have an images database, just load it
             photos = load_images_database(images_database_file)
+
+            # A project of an older version: remember its images from now on
+            if record is None and source_files:
+                image_files.save(tree.root_path, source_files, {})
 
         log.INFO('Found %s usable images' % len(photos))
         log.logger.log_json_images(len(photos))

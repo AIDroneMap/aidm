@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from modules.journal import FILENAME, RunJournal
+from modules.journal import FILENAME, IMAGE_FILES, RunJournal
 from modules import config
 from modules.remote import ReconstructionTask, ToolchainTask
 from modules.utils import get_processing_results_paths
@@ -63,8 +63,7 @@ def kill_and_resume(job):
         return "killed after %d, during %s: %s" % (kill_at, before[-1:], "; ".join(problems))
 
 
-@unittest.skipIf(sys.platform == "win32", "needs os.fork")
-class TestResume(unittest.TestCase):
+class EngineTest(unittest.TestCase):
     def setUp(self):
         from resume_engine import Engine, make_project, tree, read
         self.Engine, self.make_project, self.tree, self.read = Engine, make_project, tree, read
@@ -89,6 +88,24 @@ class TestResume(unittest.TestCase):
 
     def assertNoRepeat(self, before, after, message):
         self.assertEqual(repeated(before, after), set(), message)
+
+    def submodel_on_another_machine(self):
+        """What a node gets from a split job, with the images in its own folder"""
+        project = self.project()
+        opensfm = os.path.join(project, "opensfm")
+        for folder in ["features", "matches", "exif"]:
+            os.makedirs(os.path.join(opensfm, folder))
+            open(os.path.join(opensfm, folder, "empty"), "w").close()
+        images = ["img_%d.jpg" % i for i in range(4)]
+        for name, content in {
+            "reconstruction.json": json.dumps([{"cameras": {}, "points": {}, "shots": {i: {} for i in images},
+                                                "made_of": "the aligned one of the split job"}]),
+            "tracks.csv": "tracks of the split job",
+            "camera_models.json": "{}",
+        }.items():
+            with open(os.path.join(opensfm, name), "w") as f:
+                f.write(content)
+        return project
 
     def kill_everywhere(self, *options, source=None, step=1, no_repeat=True, before_start=None):
         """
@@ -116,6 +133,9 @@ class TestResume(unittest.TestCase):
             pool.join()
         self.assertEqual(problems[:5], [], "%d of %d kills went wrong" % (len(problems), len(jobs)))
 
+
+@unittest.skipIf(sys.platform == "win32", "needs os.fork")
+class TestResume(EngineTest):
     def test_kill_at_any_moment(self):
         self.kill_everywhere()
 
@@ -141,24 +161,6 @@ class TestResume(unittest.TestCase):
 
     def test_kill_at_any_moment_of_a_split_job_rolling_shutter(self):
         self.kill_everywhere("--split", "3", "--rolling-shutter", step=7, no_repeat=False)
-
-    def submodel_on_another_machine(self):
-        """What a node gets from a split job, with the images in its own folder"""
-        project = self.project()
-        opensfm = os.path.join(project, "opensfm")
-        for folder in ["features", "matches", "exif"]:
-            os.makedirs(os.path.join(opensfm, folder))
-            open(os.path.join(opensfm, folder, "empty"), "w").close()
-        images = ["img_%d.jpg" % i for i in range(4)]
-        for name, content in {
-            "reconstruction.json": json.dumps([{"cameras": {}, "points": {}, "shots": {i: {} for i in images},
-                                                "made_of": "the aligned one of the split job"}]),
-            "tracks.csv": "tracks of the split job",
-            "camera_models.json": "{}",
-        }.items():
-            with open(os.path.join(opensfm, name), "w") as f:
-                f.write(content)
-        return project
 
     def test_submodel_on_another_machine_keeps_its_input(self):
         source = self.submodel_on_another_machine()
@@ -494,6 +496,329 @@ class TestResume(unittest.TestCase):
         self.assertEqual(engine.work, ["odm_orthophoto:submodel_0001", "odm_report:submodel_0001",
                                        "odm_postprocess:submodel_0001", "merge", "odm_postprocess"])
         self.assertSameTree(project, self.tree(reference))
+
+
+@unittest.skipIf(sys.platform == "win32", "needs os.fork")
+class TestChangedImages(EngineTest):
+    """The images of a project change between two starts"""
+
+    def image(self, project, name, width=64):
+        from resume_engine import make_image
+        make_image(os.path.join(project, "images", name), 9, width)
+
+    def remove(self, project, *names):
+        for name in names:
+            os.remove(os.path.join(project, "images", name))
+
+    def change(self, project):
+        """One image comes, one goes, one is replaced"""
+        self.image(project, "new.jpg")
+        self.remove(project, "img_1.jpg")
+        self.image(project, "img_2.jpg", width=128)
+
+    def finished(self, *options, prepare=None, before_start=None):
+        """A project whose run ended well, and its engine"""
+        project = self.project()
+        if prepare is not None:
+            prepare(project)
+        engine = self.Engine(project, before_start=before_start)
+        self.start(engine, *options)
+        self.everything = list(engine.work)
+        self.assertIn("detect_features", self.everything)
+        return project, engine
+
+    def assertLikeNew(self, project, *options, before_start=None, message=""):
+        """The project is like one that never had other images"""
+        path = self.project()
+        shutil.rmtree(os.path.join(path, "images"))
+        shutil.copytree(os.path.join(project, "images"), os.path.join(path, "images"),
+                        ignore=shutil.ignore_patterns("frames.json", "*_mask.png", "video_?_*_*.jpg"))
+        self.start(self.Engine(path, before_start=before_start), *options)
+        self.assertSameTree(project, self.tree(path), message)
+        images = [sorted(os.listdir(os.path.join(p, "images"))) for p in [project, path]]
+        self.assertEqual(*images, message)
+
+    def test_each_change_runs_everything_again(self):
+        for change, text in [
+            (lambda p: self.image(p, "new.jpg"), "1 added (new.jpg)"),
+            (lambda p: self.remove(p, "img_1.jpg"), "1 removed (img_1.jpg)"),
+            (lambda p: self.image(p, "img_2.jpg", width=128), "1 replaced (img_2.jpg)"),
+            (self.change, "1 added (new.jpg), 1 removed (img_1.jpg), 1 replaced (img_2.jpg)"),
+        ]:
+            with self.subTest(change=text):
+                project, engine = self.finished()
+                change(project)
+                self.start(engine)
+                self.assertEqual(engine.work, self.everything)
+                self.assertIn("The images changed since the last run: " + text + "\n",
+                              engine.log.replace("\033[0m", ""))
+                self.assertLikeNew(project)
+                self.start(engine)
+                self.assertEqual(engine.work, [])
+                self.assertNotIn("images changed", engine.log)
+
+    def test_changed_image_and_changed_option(self):
+        project, engine = self.finished()
+        self.change(project)
+        self.start(engine, "--mesh-size", "1000")
+        self.assertEqual(engine.work, self.everything)
+        self.assertLikeNew(project, "--mesh-size", "1000")
+
+    def test_changed_images_of_a_split_job(self):
+        project, engine = self.finished("--split", "2")
+        self.change(project)
+        self.start(engine, "--split", "2")
+        self.assertEqual(engine.work, self.everything)
+        self.assertLikeNew(project, "--split", "2")
+        self.start(engine, "--split", "2")
+        self.assertEqual(engine.work, [])
+
+    def test_damaged_image_is_not_a_new_one(self):
+        def damage(project):
+            open(os.path.join(project, "images", "damaged.jpg"), "w").close()
+
+        project, engine = self.finished(prepare=damage)
+        self.assertIn("damaged.jpg seems corrupted", engine.log)
+        self.start(engine)
+        self.assertEqual(engine.work, [])
+
+        self.image(project, "damaged.jpg")
+        self.start(engine)
+        self.assertEqual(engine.work, self.everything)
+        self.assertLikeNew(project)
+
+    def with_videos(self, project):
+        for name, frames in [("video_a.mp4", 2), ("video_b.MP4", 3)]:
+            with open(os.path.join(project, "images", name), "w") as f:
+                f.write(str(frames))
+
+    def test_masks_and_frames_of_the_engine_are_not_new_images(self):
+        from resume_engine import masks_and_frames
+        project, engine = self.finished("--bg-removal", prepare=self.with_videos, before_start=masks_and_frames)
+        images = os.listdir(os.path.join(project, "images"))
+        self.assertIn("video_b_2_6.jpg", images)
+        self.assertIn("video_b_2_6_mask.png", images)
+        self.assertIn("img_0_mask.png", images)
+        self.start(engine, "--bg-removal")
+        self.assertEqual(engine.work, [])
+        self.assertNotIn("images changed", engine.log)
+
+    def test_masks_of_replaced_images(self):
+        from resume_engine import masks_and_frames
+
+        def own_mask(project, content="mask of the user"):
+            with open(os.path.join(project, "images", "img_0_mask.png"), "w") as f:
+                f.write(content)
+
+        def mask(name):
+            return self.read(os.path.join(project, "images", name + "_mask.png"))
+
+        project, engine = self.finished("--bg-removal", prepare=own_mask, before_start=masks_and_frames)
+        old = {n: mask(n) for n in ["img_1", "img_2", "img_3"]}
+        for i in range(3):
+            self.image(project, "img_%d.jpg" % i, width=1280)
+        # The user replaces the mask that the engine made as well
+        with open(os.path.join(project, "images", "img_1_mask.png"), "w") as f:
+            f.write("another mask of the user")
+        self.start(engine, "--bg-removal")
+        self.assertEqual(mask("img_0"), "mask of the user")
+        self.assertEqual(mask("img_1"), "another mask of the user")
+        self.assertNotEqual(mask("img_2"), old["img_2"])
+        self.assertEqual(mask("img_3"), old["img_3"])
+
+        # Still known as a mask of the user
+        self.image(project, "img_1.jpg", width=640)
+        self.start(engine, "--bg-removal")
+        self.assertEqual(mask("img_1"), "another mask of the user")
+
+    def test_changed_videos(self):
+        from resume_engine import masks_and_frames
+        options = {"before_start": masks_and_frames}
+
+        project, engine = self.finished("--bg-removal", prepare=self.with_videos, **options)
+        with open(os.path.join(project, "images", "video_b.MP4"), "w") as f:
+            f.write("12")
+        self.start(engine, "--bg-removal")
+        self.assertIn("1 replaced (video_b.MP4)", engine.log)
+        self.assertLikeNew(project, "--bg-removal", **options)
+
+        self.remove(project, "video_a.mp4")
+        self.start(engine, "--bg-removal")
+        self.assertLikeNew(project, "--bg-removal", **options)
+        self.remove(project, "video_b.MP4")
+        self.start(engine, "--bg-removal")
+        self.assertNotIn("frames.json", os.listdir(os.path.join(project, "images")))
+        self.assertLikeNew(project, "--bg-removal", **options)
+
+    def test_frames_without_their_only_video_are_kept(self):
+        from resume_engine import masks_and_frames
+
+        def only_a_video(project):
+            self.remove(project, *os.listdir(os.path.join(project, "images")))
+            self.with_videos(project)
+
+        project, engine = self.finished(prepare=only_a_video, before_start=masks_and_frames)
+        self.remove(project, "video_a.mp4", "video_b.MP4")
+        self.start(engine)
+        self.assertEqual(engine.work, [])
+        self.assertIn("video_a_0_0.jpg", os.listdir(os.path.join(project, "images")))
+
+    def test_kill_with_changed_images(self):
+        from resume_engine import masks_and_frames
+        source, _ = self.finished(prepare=self.with_videos, before_start=masks_and_frames)
+        self.change(source)
+        self.remove(source, "video_a.mp4")
+        with open(os.path.join(source, "images", "video_b.MP4"), "w") as f:
+            f.write("12")
+
+        self.kill_everywhere(source=source, before_start=masks_and_frames)
+
+    def test_kill_while_masks_are_replaced(self):
+        from resume_engine import masks_and_frames
+        options = ["--bg-removal", "--end-with", "dataset"]
+
+        def files(project):
+            return {f: self.read(os.path.join(project, "images", f))
+                    for f in os.listdir(os.path.join(project, "images")) if f.endswith("_mask.png")}
+
+        source, _ = self.finished("--bg-removal", prepare=self.with_videos, before_start=masks_and_frames)
+        self.change(source)
+        self.remove(source, "video_a.mp4")
+        reference = self.project(source)
+        engine = self.Engine(reference, before_start=masks_and_frames)
+        self.start(engine, *options)
+        self.assertNotEqual(files(reference)["img_2_mask.png"], files(source)["img_2_mask.png"])
+        self.assertNotIn("img_1_mask.png", files(reference))
+
+        for n in range(1, engine.operations, 3):
+            with self.subTest(killed_after=n):
+                project = self.project(source)
+                engine = self.Engine(project, before_start=masks_and_frames)
+                self.start(engine, *options, code=KILLED, kill_at=n)
+                self.start(engine, *options)
+                self.assertEqual(files(project), files(reference))
+                shutil.rmtree(os.path.dirname(project))
+
+    def test_changed_images_after_a_stop(self):
+        project = self.project()
+        engine = self.Engine(project, fail_at="odm_dem")
+        self.assertNotEqual(engine.start(), 0)
+        engine.fail_at = None
+        copy = self.project(project)
+
+        self.start(engine)
+        self.assertEqual(engine.work[0], "odm_dem")
+        self.assertNotIn("images changed", engine.log)
+
+        self.change(copy)
+        engine = self.Engine(copy)
+        self.start(engine)
+        self.assertIn("detect_features", engine.work)
+        self.assertLikeNew(copy)
+
+    def test_rerun_does_what_was_asked_and_warns(self):
+        warning = "[WARNING] The images changed since the last run: 1 added (new.jpg)"
+        others = "[WARNING] Only the stages that you asked for run again"
+        for options, work in [
+            (["--rerun", "odm_dem"], ["odm_dem"]),
+            (["--rerun-from", "odm_orthophoto"], ["odm_orthophoto", "odm_report", "odm_postprocess"]),
+            (["--rerun", "dataset"], []),
+            (["--rerun-from", "dataset", "--end-with", "dataset"], []),
+        ]:
+            with self.subTest(options=options):
+                project, engine = self.finished()
+                self.image(project, "new.jpg")
+                self.start(engine, *options)
+                self.assertEqual(engine.work, work)
+                self.assertIn(warning, engine.log)
+                self.assertIn(others, engine.log)
+                # The change is not forgotten
+                self.start(engine)
+                self.assertEqual(engine.work, self.everything)
+                self.assertLikeNew(project)
+
+        for options in [["--rerun-all"], ["--rerun-from", "dataset"]]:
+            with self.subTest(options=options):
+                project, engine = self.finished()
+                self.image(project, "new.jpg")
+                self.start(engine, *options)
+                self.assertEqual(engine.work, self.everything)
+                self.assertIn(warning, engine.log)
+                self.assertNotIn(others, engine.log)
+                self.assertLikeNew(project)
+                self.start(engine)
+                self.assertEqual(engine.work, [])
+
+    def test_end_with_leaves_no_results_of_the_old_images(self):
+        for stage in ["dataset", "opensfm", "odm_dem"]:
+            with self.subTest(end_with=stage):
+                project, engine = self.finished()
+                self.change(project)
+                self.start(engine, "--end-with", stage)
+                done = engine.work
+                self.assertNotIn("odm_orthophoto", done)
+                self.assertFalse(os.path.exists(os.path.join(project, "odm_orthophoto", "odm_orthophoto.tif")))
+                self.start(engine, "--end-with", stage)
+                self.assertEqual(engine.work, [])
+                self.start(engine)
+                self.assertEqual(done + engine.work, self.everything)
+                self.assertLikeNew(project)
+
+    def test_project_without_its_images(self):
+        for delete_folder in [True, False]:
+            with self.subTest(delete_folder=delete_folder):
+                project, engine = self.finished()
+                images = os.path.join(project, "images")
+                shutil.move(images, project + "-images")
+                if not delete_folder:
+                    os.mkdir(images)
+                self.start(engine)
+                self.assertEqual(engine.work, [])
+                self.start(engine, "--rerun-from", "odm_dem")
+                self.assertEqual(engine.work[0], "odm_dem")
+                self.assertNotIn("images changed", engine.log)
+
+                # An older version left no record, and there is nothing to record
+                os.remove(os.path.join(project, IMAGE_FILES))
+                self.start(engine)
+                self.assertNotIn(IMAGE_FILES, os.listdir(project))
+
+                # The same images are back
+                shutil.rmtree(images, ignore_errors=True)
+                shutil.move(project + "-images", images)
+                self.start(engine)
+                self.assertEqual(engine.work, [])
+
+    def test_project_of_an_older_version(self):
+        project, engine = self.finished()
+        os.remove(os.path.join(project, IMAGE_FILES))
+        self.change(project)
+
+        # A kill in this start does not count as a stopped stage
+        for n in range(1, 30):
+            copy = self.project(project)
+            killed = self.Engine(copy)
+            killed.start(kill_at=n)
+            self.start(killed)
+            self.assertEqual(killed.work, [], "killed after %d" % n)
+            shutil.rmtree(os.path.dirname(copy))
+
+        self.start(engine)
+        self.assertEqual(engine.work, [])
+        self.assertNotIn("images changed", engine.log)
+        self.image(project, "newer.jpg")
+        self.start(engine)
+        self.assertEqual(engine.work, self.everything)
+        self.assertIn("1 added (newer.jpg)", engine.log)
+
+    def test_submodel_on_another_machine_does_not_compare(self):
+        project = self.submodel_on_another_machine()
+        engine = self.Engine(project)
+        self.start(engine, "--skip-report")
+        self.image(project, "new.jpg")
+        self.start(engine, "--skip-report")
+        self.assertEqual(engine.work, [])
+        self.assertNotIn("images changed", engine.log)
 
 
 class TestJournal(unittest.TestCase):

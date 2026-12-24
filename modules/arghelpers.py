@@ -61,11 +61,15 @@ def compare_args(opts_json, args, rerun_stages, prev_args=None):
     except:
         return {}
 
+def has_explicit_rerun(args):
+    """Did the user say which stages have to run again?"""
+    return 'rerun_is_set' in args or 'rerun_from_is_set' in args or 'rerun_all_is_set' in args
+
 def find_rerun_stage(opts_json, args, rerun_stages, processopts, prev_args=None):
     # Find the proper rerun stage if one is not explicitly set.
     # prev_args are the options of a run that did not end, opts_json holds
     # those of the last run that ended well
-    if not ('rerun_is_set' in args or 'rerun_from_is_set' in args or 'rerun_all_is_set' in args):
+    if not has_explicit_rerun(args):
         args_diff = compare_args(opts_json, args, rerun_stages, prev_args)
         if args_diff:
             if ('split_is_set' in args or
