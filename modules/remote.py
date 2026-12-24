@@ -11,7 +11,6 @@ from pyodm import Node, exceptions
 from pyodm.utils import AtomicCounter
 from pyodm.types import TaskStatus
 from modules.osfm import OSFMContext, get_submodel_args_dict, get_submodel_argv
-from modules.utils import double_quote
 
 try:
     import queue
@@ -478,7 +477,7 @@ class ToolchainTask(Task):
             argv = get_submodel_argv(config.config(), submodels_path, submodel_name)
 
             # Re-run the ODX toolchain on the submodel
-            system.run(" ".join(map(double_quote, map(str, argv))), env_vars=os.environ.copy())
+            system.run_submodel(argv)
 
             # This will only get executed if the command above succeeds
             self.touch(completed_file)

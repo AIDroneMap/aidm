@@ -151,11 +151,13 @@ class Cropper:
         if os.path.isfile(tmp_bounds_geojson_path):
             os.unlink(tmp_bounds_geojson_path)
 
-        run('pdal tindex create --tindex {0} -f GeoJSON --threshold 1 --resolution {1} --t_srs={2} --filespec {3}'.format(
-                        double_quote(tmp_bounds_geojson_path), 
-                        edge_length, 
-                        double_quote(pc_wkt), 
-                        double_quote(decimated_pointcloud_path)))
+        run(['pdal', 'tindex', 'create',
+            '--tindex', tmp_bounds_geojson_path,
+            '-f', 'GeoJSON',
+            '--threshold', '1',
+            '--resolution', edge_length,
+            '--t_srs=%s' % pc_wkt,
+            '--filespec', decimated_pointcloud_path])
     
         if not os.path.isfile(tmp_bounds_geojson_path): 
             raise RuntimeError("Could not determine point cloud boundaries")

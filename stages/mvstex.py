@@ -79,34 +79,29 @@ class ODMMvsTexStage(types.ODM_Stage):
                     os.unlink(unaligned_obj)
 
                 # Format arguments to fit Mvs-Texturing app
-                skipGlobalSeamLeveling = ""
-                keepUnseenFaces = ""
-                nadir = ""
-
+                cmd = [
+                    context.mvstex_path,
+                    r['nvm_file'],
+                    r['model'],
+                    os.path.join(r['out_dir'], "odm_textured_model_geo"),
+                    '-d', 'gmi',
+                    '-o', 'gauss_clamping',
+                    '-t', 'none',
+                ]
+                if r['labeling_file'] or not reconstruction.multi_camera:
+                    cmd.append('--no_intermediate_results')
                 if args.texturing_skip_global_seam_leveling:
-                    skipGlobalSeamLeveling = "--skip_global_seam_leveling"
+                    cmd.append('--skip_global_seam_leveling')
                 if args.texturing_keep_unseen_faces:
-                    keepUnseenFaces = "--keep_unseen_faces"
-                if (r['nadir']):
-                    nadir = '--nadir_mode'
-
-                # mvstex definitions
-                kwargs = {
-                    'bin': context.mvstex_path,
-                    'out_dir': os.path.join(r['out_dir'], "odm_textured_model_geo"),
-                    'model': r['model'],
-                    'dataTerm': 'gmi',
-                    'outlierRemovalType': 'gauss_clamping',
-                    'skipGlobalSeamLeveling': skipGlobalSeamLeveling,
-                    'keepUnseenFaces': keepUnseenFaces,
-                    'toneMapping': 'none',
-                    'nadirMode': nadir,
-                    'numThreads': '--num_threads=%s' % args.max_concurrency,
-                    'maxTextureSize': '--max_texture_size=%s' % max_texture_size,
-                    'nvm_file': r['nvm_file'],
-                    'intermediate': '--no_intermediate_results' if (r['labeling_file'] or not reconstruction.multi_camera) else '',
-                    'labelingFile': '-L "%s"' % r['labeling_file'] if r['labeling_file'] else ''
-                }
+                    cmd.append('--keep_unseen_faces')
+                if r['nadir']:
+                    cmd.append('--nadir_mode')
+                if r['labeling_file']:
+                    cmd += ['-L', r['labeling_file']]
+                cmd += [
+                    '--num_threads=%s' % args.max_concurrency,
+                    '--max_texture_size=%s' % max_texture_size,
+                ]
 
                 mvs_tmp_dir = os.path.join(r['out_dir'], 'tmp')
 
@@ -116,16 +111,7 @@ class ODMMvsTexStage(types.ODM_Stage):
                     shutil.rmtree(mvs_tmp_dir)
 
                 # run texturing binary
-                system.run('"{bin}" "{nvm_file}" "{model}" "{out_dir}" '
-                        '-d {dataTerm} -o {outlierRemovalType} '
-                        '-t {toneMapping} '
-                        '{intermediate} '
-                        '{skipGlobalSeamLeveling} '
-                        '{keepUnseenFaces} '
-                        '{nadirMode} '
-                        '{labelingFile} '
-                        '{numThreads} '
-                        '{maxTextureSize} '.format(**kwargs))
+                system.run(cmd)
 
                 if r['primary'] and (not r['nadir'] or args.skip_3dmodel):
                     # Single material?
