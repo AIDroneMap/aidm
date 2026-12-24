@@ -133,7 +133,8 @@ def build_3dtiles(args, tree, reconstruction, rerun=False):
 
     # Model 
 
-    if not os.path.isdir(model_output_path) or rerun:
+    model_tileset_path = os.path.join(model_output_path, "tileset.json")
+    if not os.path.isfile(model_tileset_path) or rerun:
         reference_lla = os.path.join(tree.opensfm, "reference_lla.json")
         model_bounds_file = os.path.join(tree.odm_georeferencing, 'odm_georeferenced_model.bounds.gpkg')
 
@@ -141,7 +142,7 @@ def build_3dtiles(args, tree, reconstruction, rerun=False):
         if not os.path.isfile(input_obj):
             input_obj = os.path.join(tree.odm_25dtexturing, tree.odm_textured_model_obj)
 
-        build_textured_model(input_obj, model_output_path, reference_lla, model_bounds_file, rerun)
+        build_textured_model(input_obj, model_output_path, reference_lla, model_bounds_file, rerun or os.path.isdir(model_output_path))
     else:
         log.WARNING("OGC 3D Tiles model %s already generated" % model_output_path)
 

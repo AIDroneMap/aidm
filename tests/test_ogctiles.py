@@ -91,7 +91,39 @@ class TestOgctiles(unittest.TestCase):
             ogctiles.build_3dtiles(args, tree, None, rerun=False)
             self.assertEqual(obj2tiles_calls, 2)
             self.assertTrue(os.path.isfile(tileset_path))
-            self.assertTrue(any("already generated" in w for w in warnings), warnings)
+            expected_reuse_warning = "OGC 3D Tiles model %s already generated" % model_dir
+            self.assertEqual(warnings.count(expected_reuse_warning), 2, warnings)
+
+    def test_existing_partial_model_dir_is_rebuilt(self):
+        tree, _ = self.make_tree()
+        args = types.SimpleNamespace(max_concurrency=1)
+        model_dir = os.path.join(tree.ogc_tiles, "model")
+        tileset_path = os.path.join(model_dir, "tileset.json")
+        stale_tile = os.path.join(model_dir, "stale.b3dm")
+        os.makedirs(model_dir)
+        with open(stale_tile, "wb") as f:
+            f.write(b"stale")
+
+        saw_clean_dir = False
+        obj2tiles_calls = 0
+
+        def fake_run(cmd):
+            nonlocal saw_clean_dir, obj2tiles_calls
+            if cmd.startswith("Obj2Tiles "):
+                obj2tiles_calls += 1
+                saw_clean_dir = not os.path.exists(model_dir)
+                os.makedirs(model_dir, exist_ok=True)
+                with open(tileset_path, "w") as f:
+                    f.write("{}")
+
+        with mock.patch.object(ogctiles.system, "run", side_effect=fake_run), \
+                mock.patch.object(ogctiles.log, "WARNING"):
+            ogctiles.build_3dtiles(args, tree, None, rerun=False)
+
+        self.assertEqual(obj2tiles_calls, 1)
+        self.assertTrue(saw_clean_dir)
+        self.assertFalse(os.path.exists(stale_tile))
+        self.assertTrue(os.path.isfile(tileset_path))
 
     def test_valid_tileset_is_kept_without_warning(self):
         _, input_obj = self.make_tree()
