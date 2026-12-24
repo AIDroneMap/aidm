@@ -118,10 +118,10 @@ class ODMGeoreferencingStage(types.ODM_Stage):
                 log.WARNING("GCPs could not be loaded for writing to %s" % gcp_export_file)
 
         if not io.file_exists(tree.odm_georeferencing_model_laz) or self.rerun():
-            cmd = f'pdal translate -i "{tree.filtered_point_cloud}" -o \"{tree.odm_georeferencing_model_laz}\"'
+            cmd = ['pdal', 'translate', '-i', tree.filtered_point_cloud, '-o', tree.odm_georeferencing_model_laz]
             stages = ["ferry"]
             params = [
-                '--filters.ferry.dimensions="views => UserData"',
+                '--filters.ferry.dimensions=views => UserData',
                 '--writers.las.minor_version=2',
                 '--writers.las.dataformat_id=3',
             ]
@@ -154,26 +154,26 @@ class ODMGeoreferencingStage(types.ODM_Stage):
                     log.INFO("No point_cloud_stats.json found. Using default las scale: %s" % las_scale)
 
                 params += [
-                    f'--filters.transformation.matrix="1 0 0 {utmoffset[0]} 0 1 0 {utmoffset[1]} 0 0 1 0 0 0 0 1"',
+                    f'--filters.transformation.matrix=1 0 0 {utmoffset[0]} 0 1 0 {utmoffset[1]} 0 0 1 0 0 0 0 1',
                     f'--writers.las.offset_x={reconstruction.georef.utm_east_offset}' ,
                     f'--writers.las.offset_y={reconstruction.georef.utm_north_offset}',
                     f'--writers.las.scale_x={las_scale}',
                     f'--writers.las.scale_y={las_scale}',
                     f'--writers.las.scale_z={las_scale}',
                     '--writers.las.offset_z=0',
-                    f'--writers.las.a_srs="{reconstruction.georef.proj4()}"' # HOBU this should maybe be WKT
+                    f'--writers.las.a_srs={reconstruction.georef.proj4()}' # HOBU this should maybe be WKT
                 ]
 
                 if reconstruction.has_gcp() and io.file_exists(gcp_geojson_zip_export_file):
                     if os.path.getsize(gcp_geojson_zip_export_file) <= 65535:
                         log.INFO("Embedding GCP info in point cloud")
                         params += [
-                            '--writers.las.vlrs="{\\\"filename\\\": \\\"%s\\\", \\\"user_id\\\": \\\"ODX\\\", \\\"record_id\\\": 2, \\\"description\\\": \\\"Ground Control Points (zip)\\\"}"' % gcp_geojson_zip_export_file.replace(os.sep, "/")
+                            '--writers.las.vlrs={"filename": "%s", "user_id": "ODX", "record_id": 2, "description": "Ground Control Points (zip)"}' % gcp_geojson_zip_export_file.replace(os.sep, "/")
                         ]
                     else:
                         log.WARNING("Cannot embed GCP info in point cloud, %s is too large" % gcp_geojson_zip_export_file)
 
-                system.run(cmd + ' ' + ' '.join(stages) + ' ' + ' '.join(params))
+                system.run(cmd + stages + params)
 
                 self.update_progress(50)
 
@@ -207,7 +207,7 @@ class ODMGeoreferencingStage(types.ODM_Stage):
                     export_to_bounds_files(outputs['boundary'], reconstruction.get_proj_srs(), bounds_json, bounds_gpkg)
             else:
                 log.INFO("Converting point cloud (non-georeferenced)")
-                system.run(cmd + ' ' + ' '.join(stages) + ' ' + ' '.join(params))
+                system.run(cmd + stages + params)
 
 
             stats_dir = tree.path("opensfm", "stats", "codem")

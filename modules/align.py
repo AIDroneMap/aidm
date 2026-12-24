@@ -7,7 +7,6 @@ import pdal
 import numpy as np
 import rasterio
 from rasterio.crs import CRS
-from modules.utils import double_quote
 from modules import log
 from modules import io
 from modules import system
@@ -36,17 +35,11 @@ def reproject_point_cloud(file, out_srs):
 
 def reproject_raster(file, out_srs):
     out_file = io.related_file_path(file, postfix="_reprojected_tmp")
-    kwargs = {
-        'input': double_quote(file),
-        'output': double_quote(out_file),
-        'out_srs': out_srs,
-        'max_memory': get_max_memory()
-    }
-    system.run('gdalwarp '
-                '-t_srs {out_srs} '
-                '{input} '
-                '{output} '
-                '--config GDAL_CACHEMAX {max_memory}% '.format(**kwargs))
+    system.run(['gdalwarp',
+                '-t_srs', out_srs,
+                file,
+                out_file,
+                '--config', 'GDAL_CACHEMAX', '%s%%' % get_max_memory()])
     return out_file
 
 def compute_alignment_matrix(input_laz, align_file, stats_dir):
