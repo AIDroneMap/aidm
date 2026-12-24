@@ -11,6 +11,7 @@ from unittest import mock
 from modules.journal import FILENAME, RunJournal
 from modules import config
 from modules.remote import ReconstructionTask, ToolchainTask
+from modules.utils import get_processing_results_paths
 
 KILLED = -signal.SIGKILL
 
@@ -305,6 +306,58 @@ class TestResume(unittest.TestCase):
         self.start(engine, "--feature-type", "orb")
         self.assertIn("detect_features", engine.work)
         self.assertSameTree(project, self.tree(reference))
+
+    def test_automatic_boundary_reaches_the_georeferencing_after_a_kill(self):
+        options = ["--auto-boundary", "--auto-boundary-distance", "10", "--crop", "0"]
+        reference = self.project()
+        self.start(self.Engine(reference), *options)
+        self.assertIn("odm_georeferencing/odm_georeferenced_model.bounds.geojson", self.tree(reference))
+
+        project = self.project()
+        engine = self.Engine(project)
+        self.kill_during(engine, "odm_georeferencing", *options)
+        self.start(engine, *options)
+        self.assertNotIn("odm_filterpoints", engine.work)
+        self.assertSameTree(project, self.tree(reference))
+
+    def assertCopied(self, copies, project):
+        results = {k: v for k, v in self.tree(project).items()
+                   if k.split(os.sep)[0] in get_processing_results_paths()}
+        self.assertIn("odm_orthophoto/odm_orthophoto.tif", results)
+        self.assertEqual(differences(self.tree(copies), results), {})
+
+    def test_copies_stay_until_there_are_new_results(self):
+        project = self.project()
+        copies = project + "-copies"
+        engine = self.Engine(project)
+        self.start(engine, "--copy-to", copies)
+        self.assertCopied(copies, project)
+        old = self.tree(copies)
+
+        engine.fail_at = "odm_orthophoto"
+        for _ in range(2):
+            self.assertNotEqual(engine.start("--copy-to", copies, "--feature-type", "orb"), 0)
+            self.assertEqual(differences(self.tree(copies), old), {})
+
+        engine.fail_at = None
+        self.start(engine, "--copy-to", copies, "--feature-type", "orb")
+        self.assertCopied(copies, project)
+        self.assertNotEqual(self.tree(copies), old)
+
+    def test_kill_while_the_results_are_copied(self):
+        source = self.project()
+        self.start(self.Engine(source), "--end-with", "odm_report")
+        reference = self.project(source)
+        engine = self.Engine(reference)
+        self.start(engine, "--copy-to", reference + "-copies")
+
+        for kill_at in range(1, engine.operations, 3):
+            with self.subTest(kill_at=kill_at):
+                project = self.project(source)
+                engine = self.Engine(project)
+                self.start(engine, "--copy-to", project + "-copies", code=KILLED, kill_at=kill_at)
+                self.start(engine, "--copy-to", project + "-copies")
+                self.assertCopied(project + "-copies", project)
 
     def test_other_options_after_a_failure(self):
         project = self.project()

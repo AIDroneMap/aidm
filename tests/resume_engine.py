@@ -296,7 +296,10 @@ class Fakes:
 
     def reconstruct(self, folder):
         self.write(os.path.join(folder, "reconstruction.json"), json.dumps([{
-            "cameras": {}, "points": {}, "shots": {i: {} for i in self.images(folder)},
+            "cameras": {"camera": {}}, "points": {},
+            "shots": {image: {"camera": "camera", "rotation": [0.0, 0.0, 0.0], "gps_accuracy": [1],
+                              "translation": [10.0 * i, 10.0 * (i % 2), 0.0]}
+                      for i, image in enumerate(self.images(folder))},
             "made_of": "local " + digest(read(os.path.join(folder, "tracks.csv")))}]))
 
     def change(self, source, target, name):
@@ -399,6 +402,32 @@ class Fakes:
                 fakes.write(path, "aligned(%s)" % read(unaligned))
                 fakes.write(os.path.join(folder, "odm_georeferencing", "odm_georeferenced_model.bounds.gpkg"), content)
 
+                # The real stage crops to this boundary
+                if self.boundary is not None:
+                    fakes.write(os.path.join(folder, "odm_georeferencing", "odm_georeferenced_model.bounds.geojson"),
+                                json.dumps(self.boundary))
+
+            def process(self, args, outputs):
+                self.boundary = outputs.get("boundary") if args.crop == 0 else None
+                super().process(args, outputs)
+
+        class FilterPoints(make(odm_app.ODMFilterPoints,
+                                lambda args: ["opensfm/reconstruction.ply" if args.fast_orthophoto else cloud],
+                                [filtered])):
+            def process(self, args, outputs):
+                if not self.exists(args.project_path) or self.rerun():
+                    self.compute_boundary(args, outputs)
+                super().process(args, outputs)
+
+        real_post_process = odm_app.ODMPostProcess
+
+        class PostProcess(make(real_post_process, always("odm_orthophoto/odm_orthophoto.tif"),
+                               ["3d_tiles/tileset.json"])):
+            def process(self, args, outputs):
+                super().process(args, outputs)
+                # Copies the results for --copy-to
+                real_post_process.process(self, args, outputs)
+
         class Merge(odm_app.ODMMergeStage):
             def process(self, args, outputs):
                 if not outputs["large"]:
@@ -418,9 +447,7 @@ class Fakes:
             "ODMOpenMVSStage": make(odm_app.ODMOpenMVSStage, always("opensfm/undistorted/reconstruction.json"),
                                     [cloud, "opensfm/undistorted/openmvs/scene_dense.mvs",
                                      "opensfm/undistorted/openmvs/depthmaps/depth0000.dmap"]),
-            "ODMFilterPoints": make(odm_app.ODMFilterPoints,
-                                    lambda args: ["opensfm/reconstruction.ply" if args.fast_orthophoto else cloud],
-                                    [filtered]),
+            "ODMFilterPoints": FilterPoints,
             "ODMeshingStage": make(odm_app.ODMeshingStage, always(filtered),
                                    ["odm_meshing/odm_mesh.ply", "odm_meshing/odm_25dmesh.ply"]),
             "ODMMvsTexStage": make(odm_app.ODMMvsTexStage,
@@ -431,6 +458,5 @@ class Fakes:
                                        ["odm_orthophoto/odm_orthophoto.tif"]),
             "ODMReport": make(odm_app.ODMReport, always("odm_orthophoto/odm_orthophoto.tif"),
                               ["odm_report/shots.geojson"]),
-            "ODMPostProcess": make(odm_app.ODMPostProcess, always("odm_orthophoto/odm_orthophoto.tif"),
-                                   ["3d_tiles/tileset.json"]),
+            "ODMPostProcess": PostProcess,
         }

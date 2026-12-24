@@ -83,6 +83,10 @@ class RunJournal:
         self.previous = self._load()
         self.state = self.previous or self._empty()
 
+        # True if this run replaces results of an earlier one, because that
+        # one was stopped or because the options ask for it
+        self.discards = False
+
     def _empty(self):
         return {
             "options": None,     # options of the run, as given
@@ -165,6 +169,7 @@ class RunJournal:
         elif os.path.isfile(os.path.join(self.project_path, "options.json")):
             state["before"] = fingerprint(self.project_path)
 
+        self.discards = self.previous is not None or bool(stale)
         state["options"] = options
         state["rerun"] = self._ordered(rerun)
         state["stale"] = self._ordered(stale)
