@@ -61,14 +61,15 @@ if __name__ == '__main__':
     elif image_changes:
         log.INFO("The images changed since the last run: %s" % image_changes)
         auto_rerun_stage = config.processopts[config.processopts.index('dataset'):]
-        # This run does not replace the results after --end-with, and the next
-        # one could not tell that they belong to the old images
-        changed_stages = config.processopts[config.processopts.index(args.end_with) + 1:]
 
     if auto_rerun_stage is not None and len(auto_rerun_stage) > 0:
         log.INFO("Rerunning from: %s" % auto_rerun_stage[0])
         if split_input is None:
             args.rerun_from = auto_rerun_stage
+            # This run does not replace the results after --end-with, and the next
+            # one could not tell that they belong to the old options or images
+            after_end = config.processopts[config.processopts.index(args.end_with) + 1:]
+            changed_stages = [s for s in auto_rerun_stage if s in after_end]
         else:
             # A rerun of opensfm deletes its folder, and a submodel cannot
             # make again what its split job put there
