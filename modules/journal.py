@@ -19,8 +19,12 @@ from modules.arghelpers import args_to_dict
 
 FILENAME = "unfinished_run.json"
 
+# Record of the image files, see modules/image_files.py
+IMAGE_FILES = "image_files.json"
+
 # Files that every start writes, also one that changes no result
-VOLATILE = {FILENAME, FILENAME + ".tmp", "log.json", "benchmark.txt",
+VOLATILE = {FILENAME, FILENAME + ".tmp", IMAGE_FILES, IMAGE_FILES + ".tmp",
+            "log.json", "benchmark.txt",
             os.path.join("odm_georeferencing", "proj.txt")}
 
 

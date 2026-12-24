@@ -190,6 +190,9 @@ def get_mm_per_unit(resolution_unit):
 class PhotoCorruptedException(Exception):
     pass
 
+class PhotoUnsupportedException(Exception):
+    pass
+
 class GPSRefMock:
     def __init__(self, ref):
         self.values = [ref]
@@ -320,6 +323,8 @@ class ODM_Photo:
 
         try:
             self.width, self.height = get_image_size.get_image_size(_path_file)
+        except get_image_size.UnsupportedBandCountError as e:
+            raise PhotoUnsupportedException(str(e))
         except Exception as e:
             raise PhotoCorruptedException(str(e))
 

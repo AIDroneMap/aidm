@@ -25,6 +25,7 @@ import piexif
 from PIL import Image
 
 from modules import config, gsd, multispectral, osfm, system, types
+from modules.journal import write_atomic
 import stages.odm_app as odm_app
 
 RUN_PY = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "run.py")
@@ -42,26 +43,31 @@ def digest(*parts):
     return hashlib.sha256("|".join(parts).encode()).hexdigest()[:12]
 
 
+def make_image(path, i, width=64):
+    """A small image with the position and the time of number i"""
+    gps = {
+        piexif.GPSIFD.GPSLatitudeRef: "N",
+        piexif.GPSIFD.GPSLatitude: ((45, 1), (0, 1), (i * 100, 100)),
+        piexif.GPSIFD.GPSLongitudeRef: "E",
+        piexif.GPSIFD.GPSLongitude: ((9, 1), (0, 1), (i * 100, 100)),
+        piexif.GPSIFD.GPSAltitudeRef: 0,
+        piexif.GPSIFD.GPSAltitude: (100, 1),
+    }
+    exif = piexif.dump({
+        "0th": {piexif.ImageIFD.Make: "Test", piexif.ImageIFD.Model: "Camera"},
+        "Exif": {piexif.ExifIFD.DateTimeOriginal: "2026:01:01 10:00:%02d" % i,
+                 piexif.ExifIFD.FocalLength: (10, 1),
+                 piexif.ExifIFD.FocalLengthIn35mmFilm: 24},
+        "GPS": gps})
+    Image.new("RGB", (width, 48), (i * 10, 20, 30)).save(path, exif=exif)
+
+
 def make_project(root, images=4):
     """A project of small images with a position"""
     images_dir = os.path.join(root, "images")
     os.makedirs(images_dir)
     for i in range(images):
-        gps = {
-            piexif.GPSIFD.GPSLatitudeRef: "N",
-            piexif.GPSIFD.GPSLatitude: ((45, 1), (0, 1), (i * 100, 100)),
-            piexif.GPSIFD.GPSLongitudeRef: "E",
-            piexif.GPSIFD.GPSLongitude: ((9, 1), (0, 1), (i * 100, 100)),
-            piexif.GPSIFD.GPSAltitudeRef: 0,
-            piexif.GPSIFD.GPSAltitude: (100, 1),
-        }
-        exif = piexif.dump({
-            "0th": {piexif.ImageIFD.Make: "Test", piexif.ImageIFD.Model: "Camera"},
-            "Exif": {piexif.ExifIFD.DateTimeOriginal: "2026:01:01 10:00:%02d" % i,
-                     piexif.ExifIFD.FocalLength: (10, 1),
-                     piexif.ExifIFD.FocalLengthIn35mmFilm: 24},
-            "GPS": gps})
-        Image.new("RGB", (64, 48), (i * 10, 20, 30)).save(os.path.join(images_dir, "img_%d.jpg" % i), exif=exif)
+        make_image(os.path.join(images_dir, "img_%d.jpg" % i), i)
     return root
 
 
@@ -100,6 +106,42 @@ def two_bands():
     multispectral.compute_band_maps = band_maps
     multispectral.compute_band_alignment = lambda *args, **kwargs: {
         "Red": lambda photo, image: "%s aligned as %s" % (image, photo.band_name)}
+
+
+def masks_and_frames():
+    """
+    Make a mask from the size of the image, and as many frames as the content
+    of the video says. Both are what the engine adds to the images folder.
+    """
+    import stages.dataset as dataset
+
+    class Masks:
+        def __init__(self, model):
+            pass
+
+        def run_img(self, path, images_dir):
+            mask = os.path.join(images_dir, os.path.splitext(os.path.basename(path))[0] + "_mask.png")
+            write_atomic(mask, "mask of %s bytes" % os.path.getsize(path))
+            return mask
+
+    class Frames:
+        def __init__(self, input, output, **kwargs):
+            self.input, self.output = input, output
+
+        def ProcessVideo(self):
+            frames = []
+            for video in self.input:
+                name = os.path.splitext(os.path.basename(video))[0]
+                count = int(read(video))
+                for i in range(count):
+                    frames.append(os.path.join(self.output, "%s_%d_%d.jpg" % (name, i, i * count)))
+                    Image.new("RGB", (64, 48), (count, i, 0)).save(frames[-1])
+            return frames
+
+    dataset.ai.get_model = lambda *args: "model"
+    dataset.BgFilter = Masks
+    dataset.Video2Dataset = Frames
+    dataset.extract_subtitles = lambda *args, **kwargs: None
 
 
 class Engine:
@@ -221,6 +263,9 @@ class Fakes:
             return call
         for name in ["replace", "rename", "remove", "unlink", "mkdir", "rmdir", "symlink"]:
             setattr(os, name, ticking(getattr(os, name)))
+        # The order of the images must not depend on the order they were written in
+        real_listdir = os.listdir
+        os.listdir = lambda *args: sorted(real_listdir(*args))
         os.fsync = lambda fd: None
         os.sync = lambda: None
 
@@ -421,6 +466,15 @@ class Fakes:
                     self.compute_boundary(args, outputs)
                 super().process(args, outputs)
 
+        class Texturing(make(odm_app.ODMMvsTexStage,
+                             always("odm_meshing/odm_mesh.ply", "opensfm/undistorted/reconstruction.nvm"), [obj])):
+            def write(self, folder, content):
+                # Like the real stage, take away the original of the model it replaces
+                unaligned = os.path.join(folder, obj.replace(".obj", "_unaligned.obj"))
+                if os.path.isfile(unaligned):
+                    os.unlink(unaligned)
+                super().write(folder, content)
+
         real_post_process = odm_app.ODMPostProcess
 
         class PostProcess(make(real_post_process, always("odm_orthophoto/odm_orthophoto.tif"),
@@ -452,8 +506,7 @@ class Fakes:
             "ODMFilterPoints": FilterPoints,
             "ODMeshingStage": make(odm_app.ODMeshingStage, always(filtered),
                                    ["odm_meshing/odm_mesh.ply", "odm_meshing/odm_25dmesh.ply"]),
-            "ODMMvsTexStage": make(odm_app.ODMMvsTexStage,
-                                   always("odm_meshing/odm_mesh.ply", "opensfm/undistorted/reconstruction.nvm"), [obj]),
+            "ODMMvsTexStage": Texturing,
             "ODMGeoreferencingStage": Georeferencing,
             "ODMDEMStage": make(odm_app.ODMDEMStage, always(laz), ["odm_dem/dsm.tif"]),
             "ODMOrthoPhotoStage": make(odm_app.ODMOrthoPhotoStage, always(obj, laz),

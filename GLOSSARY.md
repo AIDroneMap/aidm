@@ -55,6 +55,10 @@ The line in a pull request that names a changed code path no test runs on real i
 The file `unfinished_run.json` in the project folder, which records the options, the finished stages and the finished steps of a run that has not ended well. The next start reads it, and a run that ends well deletes it.
 _Avoid_: checkpoint, lock file, state file
 
+**Image record**:
+The file `image_files.json` in the project folder, which holds the names and sizes of the images and videos that the results were made from. The next start compares it with the images folder.
+_Avoid_: image list, manifest
+
 ### GPU and outputs
 
 **GPU path**:
