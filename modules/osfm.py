@@ -344,9 +344,13 @@ class OSFMContext:
             with open(config_filename, 'w') as fout:
                 fout.write("\n".join(config))
             
-            # We impose our own reference_lla
+            # Keep a reference_lla.json supplied with a remote submodel
+            # (rerun deletes the OpenSfM folder before reaching this line)
             if reconstruction.is_georeferenced():
-                self.write_reference_lla(reconstruction.georef.utm_east_offset, reconstruction.georef.utm_north_offset, reconstruction.georef.proj4())
+                if not io.file_exists(self.path("reference_lla.json")):
+                    self.write_reference_lla(reconstruction.georef.utm_east_offset, reconstruction.georef.utm_north_offset, reconstruction.georef.proj4())
+                else:
+                    log.INFO("Keeping existing reference_lla.json")
         else:
             log.WARNING("%s already exists, not rerunning OpenSfM setup" % list_path)
 
