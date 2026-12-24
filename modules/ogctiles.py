@@ -18,7 +18,11 @@ def build_textured_model(input_obj, output_path, reference_lla = None, model_bou
 
     if rerun and io.dir_exists(output_path):
         log.WARNING("Removing previous 3D tiles directory: %s" % output_path)
-        shutil.rmtree(output_path)
+        try:
+            shutil.rmtree(output_path)
+        except OSError as e:
+            log.WARNING("Cannot remove previous 3D tiles directory %s: %s" % (output_path, str(e)))
+            return
 
     log.INFO("Generating OGC 3D Tiles textured model")
     lat = lon = alt = 0

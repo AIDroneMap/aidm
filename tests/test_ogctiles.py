@@ -125,6 +125,26 @@ class TestOgctiles(unittest.TestCase):
         self.assertFalse(os.path.exists(stale_tile))
         self.assertTrue(os.path.isfile(tileset_path))
 
+    def test_existing_partial_model_dir_removal_error_continues_to_pointcloud(self):
+        tree, _ = self.make_tree()
+        args = types.SimpleNamespace(max_concurrency=1)
+        model_dir = os.path.join(tree.ogc_tiles, "model")
+        os.makedirs(model_dir)
+        with open(os.path.join(model_dir, "stale.b3dm"), "wb") as f:
+            f.write(b"stale")
+
+        commands = []
+        warnings = []
+
+        with mock.patch.object(ogctiles.shutil, "rmtree", side_effect=PermissionError("permission denied")), \
+                mock.patch.object(ogctiles.system, "run", side_effect=commands.append), \
+                mock.patch.object(ogctiles.log, "WARNING", side_effect=warnings.append):
+            ogctiles.build_3dtiles(args, tree, None, rerun=False)
+
+        self.assertFalse(any(cmd.startswith("Obj2Tiles ") for cmd in commands), commands)
+        self.assertTrue(any(cmd.startswith("entwine ") for cmd in commands), commands)
+        self.assertTrue(any(model_dir in w and "permission denied" in w for w in warnings), warnings)
+
     def test_valid_tileset_is_kept_without_warning(self):
         _, input_obj = self.make_tree()
         output_path = os.path.join(self.root, "model")
