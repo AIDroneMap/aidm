@@ -557,15 +557,17 @@ class ODM_Photo:
             # Phantom 4 RTK and GPS accuracy are evaluated once across all
             # blocks so a flag in one block still governs deviations in another.
             try:
-                if 'drone-dji:RtkStdLon' in merged_xtags:
+                rtk_std_lon = self.get_xmp_tag(merged_xtags, 'drone-dji:RtkStdLon')
+                if rtk_std_lon is not None:
                     rtk_flag = self.get_xmp_tag(merged_xtags, 'drone-dji:RtkFlag')
                     if rtk_flag is None or int(float(rtk_flag)) == 50: # 50 = RTK fixed
-                        y = float(self.get_xmp_tag(merged_xtags, 'drone-dji:RtkStdLon'))
+                        y = float(rtk_std_lon)
                         x = float(self.get_xmp_tag(merged_xtags, 'drone-dji:RtkStdLat'))
                         self.gps_xy_stddev = max(x, y)
 
-                        if 'drone-dji:RtkStdHgt' in merged_xtags:
-                            self.gps_z_stddev = float(self.get_xmp_tag(merged_xtags, 'drone-dji:RtkStdHgt'))
+                        rtk_std_hgt = self.get_xmp_tag(merged_xtags, 'drone-dji:RtkStdHgt')
+                        if rtk_std_hgt is not None:
+                            self.gps_z_stddev = float(rtk_std_hgt)
                 else:
                     self.set_attr_from_xmp_tag('gps_xy_stddev', merged_xtags, [
                         'Camera:GPSXYAccuracy',

@@ -583,6 +583,16 @@ class TestXmpNormalization(unittest.TestCase):
                     self.assertAlmostEqual(three.gps_xy_stddev, expected_xy)
                     self.assertAlmostEqual(three.gps_z_stddev, expected_z)
 
+    def test_empty_rtk_lon_keeps_camera_gps_accuracy(self):
+        exif = make_exif('DJI', 'FC6310')
+        xmp = build_xmp_packet(
+            ({'Camera:GPSXYAccuracy': '0.5', 'Camera:GPSZAccuracy': '1.0'}, {}),
+            ({}, {'drone-dji:RtkStdLon': ''}),
+        )
+        photo = load_photo(self.tmpdir.name, 'empty_rtk_lon.jpg', xmp, exif)
+        self.assertAlmostEqual(photo.gps_xy_stddev, 1.0)
+        self.assertAlmostEqual(photo.gps_z_stddev, 2.0)
+
 
 if __name__ == '__main__':
     unittest.main()
