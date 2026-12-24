@@ -105,8 +105,14 @@ class TestResume(unittest.TestCase):
         # The last operation deletes the journal, and the run has ended
         jobs = [(self.tmp, source, options, n, expected, no_repeat, before_start)
                 for n in range(1, engine.operations, step)]
-        with multiprocessing.get_context("fork").Pool(os.cpu_count()) as pool:
+        # Without the default handler a worker answers the end of the pool with
+        # the handler of the engine, which can wait for a lock for ever
+        pool = multiprocessing.get_context("fork").Pool(
+            os.cpu_count(), signal.signal, (signal.SIGTERM, signal.SIG_DFL))
+        with pool:
             problems = [p for p in pool.imap_unordered(kill_and_resume, jobs) if p]
+            pool.close()
+            pool.join()
         self.assertEqual(problems[:5], [], "%d of %d kills went wrong" % (len(problems), len(jobs)))
 
     def test_kill_at_any_moment(self):
@@ -270,17 +276,22 @@ class TestResume(unittest.TestCase):
 
     def kill_during(self, engine, work, *options):
         """Kill the engine in the middle of the work with this name"""
-        low = 1
-        while True:
+        def started(kill_at=None):
             project = self.project(engine.project)
             probe = self.Engine(project)
-            code = probe.start(*options, kill_at=low)
+            probe.start(*options, kill_at=kill_at)
             shutil.rmtree(os.path.dirname(project))
-            if code == 0:
-                self.fail("no kill during %s" % work)
-            if work in probe.work:
-                break
-            low += 1
+            self.last = probe.operations
+            return work in probe.work
+
+        self.assertTrue(started(), "%s never runs" % work)
+        low, high = 1, self.last
+        while low < high:
+            middle = (low + high) // 2
+            if started(middle):
+                high = middle
+            else:
+                low = middle + 1
         # Two operations later the first file of this work is half written
         self.start(engine, *options, code=KILLED, kill_at=low + 2)
         self.assertEqual(engine.work[-1], work)
