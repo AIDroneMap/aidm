@@ -653,6 +653,15 @@ def compute_homography(image_filename, align_image_filename):
                 algo = None
         
         warp_matrix, dimension = result
+        if warp_matrix is not None and image_gray.shape != align_image_gray.shape:
+            # The match runs on the band grid, while align_image scales the band to the main grid first.
+            # cv2.resize maps pixel centers, so each axis carries a half-pixel offset.
+            sx = align_image_gray.shape[1] / image_gray.shape[1]
+            sy = align_image_gray.shape[0] / image_gray.shape[0]
+            scale = np.array([[sx, 0, (sx - 1) / 2],
+                              [0, sy, (sy - 1) / 2],
+                              [0, 0, 1]], dtype=np.float64)
+            warp_matrix = scale @ warp_matrix @ np.linalg.inv(scale)
         return warp_matrix, dimension, algo
 
     except Exception as e:
@@ -683,7 +692,7 @@ def find_ecc_homography(image_gray, align_image_gray, number_of_iterations=1000,
     log.INFO("Pyramid levels: %s" % pyramid_levels)
     
     # Quick check on size
-    if align_image_gray.shape[0] != image_gray.shape[0]:
+    if align_image_gray.shape != image_gray.shape:
         align_image_gray = to_8bit(align_image_gray)
         image_gray = to_8bit(image_gray)
 
@@ -760,7 +769,7 @@ def find_features_homography(image_gray, align_image_gray, feature_retention=0.7
         image_gray = cv2.resize(image_gray, None, fx=f, fy=f, interpolation=cv2.INTER_AREA)
         h,w = image_gray.shape
 
-    if align_image_gray.shape[0] != image_gray.shape[0]:
+    if align_image_gray.shape != image_gray.shape:
         fx = image_gray.shape[1]/align_image_gray.shape[1]
         fy = image_gray.shape[0]/align_image_gray.shape[0]
 
@@ -872,11 +881,7 @@ def resize_match(image, dimension):
     mw, mh = dimension
 
     if w != mw or h != mh:
-        fx = mw/w
-        fy = mh/h
-        image = cv2.resize(image, None, 
-                fx=fx, 
-                fy=fx,
-                interpolation=(cv2.INTER_AREA if (fx < 1.0 and fy < 1.0) else cv2.INTER_LANCZOS4))
+        image = cv2.resize(image, dimension,
+                interpolation=(cv2.INTER_AREA if (mw < w and mh < h) else cv2.INTER_LANCZOS4))
 
     return image

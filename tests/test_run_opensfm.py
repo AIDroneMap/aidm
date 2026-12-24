@@ -1,0 +1,157 @@
+"""
+Runs the OpenSfM stage on a small project whose reconstruction already exists,
+so that only the steps from the undistortion on do any work.
+"""
+import glob
+import os
+import tempfile
+import unittest
+
+import cv2
+import numpy as np
+import yaml
+
+from modules import config, types
+from modules.journal import RunJournal
+from modules.osfm import OSFMContext
+from modules.photo import ODM_Photo
+from opensfm import pygeometry, pymap
+from opensfm.dataset import DataSet
+from opensfm.types import Reconstruction
+from stages.run_opensfm import ODMOpenSfMStage
+
+IMAGE_WIDTH = 400
+IMAGE_HEIGHT = 200
+
+
+def panorama_camera(camera_id="pano", width=IMAGE_WIDTH):
+    camera = pygeometry.Camera.create_spherical()
+    camera.id = camera_id
+    camera.width = width
+    camera.height = width // 2
+    return camera
+
+
+def perspective_camera(camera_id="flat", width=IMAGE_WIDTH):
+    camera = pygeometry.Camera.create_perspective(0.85, 0.0, 0.0)
+    camera.id = camera_id
+    camera.width = width
+    camera.height = width // 2
+    return camera
+
+
+class TestRunOpenSfM(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tree = types.ODM_Tree(tmp.name)
+        os.makedirs(self.tree.dataset_raw)
+        for folder in ("exif", "features", "matches"):
+            os.makedirs(self.opensfm(folder))
+
+    def opensfm(self, *paths):
+        return os.path.join(self.tree.opensfm, *paths)
+
+    def write_project(self, camera, stopped):
+        """
+        Write the files of a project with one image, up to its reconstruction.
+        :param stopped True for a project whose undistortion failed in an earlier run
+        """
+        image = np.random.default_rng(0).integers(0, 255, (IMAGE_HEIGHT, IMAGE_WIDTH, 3), dtype=np.uint8)
+        image_path = os.path.join(self.tree.dataset_raw, "a.jpg")
+        cv2.imwrite(image_path, image)
+
+        settings = {"processes": 1, "undistorted_image_format": "tif"}
+        if stopped:
+            settings["undistorted_image_max_size"] = IMAGE_WIDTH
+            open(self.opensfm("updated_config.txt"), "w").close()
+        with open(self.opensfm("config.yaml"), "w") as f:
+            yaml.dump(settings, f)
+        with open(self.opensfm("image_list.txt"), "w") as f:
+            f.write(image_path + "\n")
+
+        reconstruction = Reconstruction()
+        reconstruction.add_camera(camera)
+        reconstruction.create_shot("a.jpg", camera.id, pygeometry.Pose())
+        tracks = pymap.TracksManager()
+        tracks.add_observation("a.jpg", "1", pymap.Observation(0.0, 0.0, 0.004, 255, 255, 255, 1))
+
+        data = DataSet(self.tree.opensfm)
+        data.save_camera_models({camera.id: camera})
+        data.save_reconstruction([reconstruction])
+        data.save_tracks_manager(tracks)
+        return settings, image_path
+
+    def run_stage(self, image_path):
+        args = config.config(["--project-path", self.tree.root_path, "--skip-report"])
+        reconstruction = types.ODM_Reconstruction([ODM_Photo(image_path)])
+        ODMOpenSfMStage("opensfm", args).process(args, {"tree": self.tree, "reconstruction": reconstruction})
+
+    def read_config(self):
+        with open(self.opensfm("config.yaml")) as f:
+            return yaml.safe_load(f)
+
+    def assert_panorama_is_cut(self, stopped):
+        _, image_path = self.write_project(panorama_camera(), stopped)
+        self.run_stage(image_path)
+
+        self.assertEqual(self.read_config()["depthmap_resolution"], IMAGE_WIDTH // 4)
+        views = glob.glob(self.opensfm("undistorted", "images", "*.tif"))
+        self.assertEqual(len(views), 6)
+        for view in views:
+            self.assertEqual(cv2.imread(view).shape, (IMAGE_WIDTH // 4, IMAGE_WIDTH // 4, 3))
+        self.assertTrue(os.path.isfile(self.tree.opensfm_reconstruction_nvm))
+
+    def test_panorama_is_cut_into_views(self):
+        """The camera type alone decides: --camera-lens is not set."""
+        self.assert_panorama_is_cut(stopped=False)
+
+    def test_panorama_project_that_stopped_continues(self):
+        self.assert_panorama_is_cut(stopped=True)
+
+    def test_finished_stage_is_passed_over(self):
+        """
+        A run that was stopped in a later stage starts again: the views and
+        their width stay, and the next stages get the same size as before.
+        """
+        _, image_path = self.write_project(panorama_camera(), stopped=False)
+        args = config.config(["--project-path", self.tree.root_path, "--skip-report"])
+        journal = RunJournal(self.tree.root_path, config.processopts)
+        journal.start(args)
+
+        def run():
+            stage = ODMOpenSfMStage("opensfm", args)
+            stage.journal = journal
+            outputs = {"tree": self.tree, "reconstruction": types.ODM_Reconstruction([ODM_Photo(image_path)])}
+            stage.run(outputs)
+            views = glob.glob(self.opensfm("undistorted", "images", "*.tif"))
+            return outputs["undist_image_max_size"], self.read_config(), {v: os.stat(v).st_mtime_ns for v in views}
+
+        first = run()
+        self.assertTrue(journal.is_finished("opensfm"))
+        self.assertEqual(first[1]["depthmap_resolution"], IMAGE_WIDTH // 4)
+        self.assertEqual(len(first[2]), 6)
+        self.assertEqual(run(), first)
+
+    def test_other_cameras_keep_their_configuration(self):
+        settings, image_path = self.write_project(perspective_camera(), stopped=False)
+        self.run_stage(image_path)
+        self.assertEqual(self.read_config(), {**settings, "undistorted_image_max_size": IMAGE_WIDTH})
+
+    def test_panorama_view_width(self):
+        self.write_project(panorama_camera(), stopped=False)
+        octx = OSFMContext(self.tree.opensfm)
+        for cameras, max_size, expected in [
+            ([panorama_camera(width=8000)], 8000, 2000),
+            ([panorama_camera(width=8000)], 1500, 1500),
+            ([panorama_camera("a", 4000), panorama_camera("b", 8000)], 8000, 2000),
+            ([perspective_camera(width=9000), panorama_camera(width=4000)], 9000, 1000),
+            ([perspective_camera(width=9000)], 9000, None),
+        ]:
+            with self.subTest(cameras=[(c.projection_type, c.width) for c in cameras], max_size=max_size):
+                DataSet(self.tree.opensfm).save_camera_models({c.id: c for c in cameras})
+                self.assertEqual(octx.panorama_view_width(max_size), expected)
+
+
+if __name__ == "__main__":
+    unittest.main()

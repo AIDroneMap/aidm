@@ -38,6 +38,12 @@ if __name__ == '__main__':
         log.ERROR('Directory %s does not exist.' % args.name)
         exit(1)
 
+    try:
+        system.check_project_path(args.project_path)
+    except system.ExitException as e:
+        log.ERROR(str(e))
+        exit(1)
+
     opts_json = os.path.join(args.project_path, "options.json")
     journal = RunJournal(args.project_path, config.processopts)
     split_input = journal.split_input or OSFMContext(os.path.join(args.project_path, "opensfm")).split_input()

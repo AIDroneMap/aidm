@@ -2,6 +2,7 @@ import os
 import errno
 import json
 import datetime
+import re
 import shlex
 import sys
 import subprocess
@@ -139,6 +140,38 @@ def run(cmd, env_paths=[context.superbuild_bin_path], env_vars={}, packages_path
         raise SubprocessException("Child was terminated by signal {}".format(-retcode), -retcode)
     elif retcode > 0:
         raise SubprocessException("Child returned {}".format(retcode), retcode)
+
+
+def find_unsafe_shell_char(path):
+    """
+    Return a character in path that the shell would change inside double
+    quotes, or None if the shell keeps path as given.
+    """
+    if sys.platform == 'win32':
+        if '"' in path:
+            return '"'
+        if re.search(r'%[^%]+%', path):
+            return '%'
+        return None
+
+    for ch in ('$', '`', '"', '\\'):
+        if ch in path:
+            return ch
+    return None
+
+
+def check_project_path(path):
+    """
+    Raise ExitException if the shell would change the absolute path of a
+    project folder inside double quotes.
+    """
+    full_path = os.path.abspath(path)
+    ch = find_unsafe_shell_char(full_path)
+    if ch is not None:
+        raise ExitException(
+            "Cannot use project path %s: it holds '%s', which the shell changes. "
+            "Move or rename the project folder and try again." % (full_path, ch)
+        )
 
 
 def run_submodel(argv):

@@ -275,6 +275,7 @@ class Fakes:
         osfm.tools.load_reconstruction_shots = lambda meta_data: meta_data.get_submodel_paths()
         osfm.tools.align_reconstructions = lambda shots, *args: shots
         osfm.tools.apply_transformations = self.align
+        osfm.OSFMContext.export_geocoords = lambda octx, proj4, offset: self.export_geocoords(octx.opensfm_project_path)
         for name, stage in self.later_stages().items():
             setattr(odm_app, name, stage)
 
@@ -357,6 +358,8 @@ class Fakes:
                    json.dumps({"made_of": digest(read(os.path.join(folder, "reconstruction.json")))}))
 
     def export_geocoords(self, folder):
+        submodel = re.search(r"(submodel_\d+)/opensfm$", folder)
+        self.worked("export_geocoords" + (":" + submodel.group(1) if submodel else ""))
         self.change(os.path.join(folder, "reconstruction.json"),
                     os.path.join(folder, "reconstruction.geocoords.json"), "geo")
 

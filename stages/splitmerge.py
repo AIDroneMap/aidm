@@ -124,6 +124,9 @@ class ODMSplitStage(types.ODM_Stage):
                 submodel_paths = [os.path.abspath(p) for p in mds.get_submodel_paths()]
 
                 for sp in submodel_paths:
+                    system.check_project_path(sp)
+
+                for sp in submodel_paths:
                     sp_octx = OSFMContext(sp)
                     submodel_images_dir = os.path.abspath(sp_octx.path("..", "images"))
 

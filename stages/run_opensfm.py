@@ -106,8 +106,7 @@ class ODMOpenSfMStage(types.ODM_Stage):
 
         # We now switch to a geographic CRS
         if reconstruction.is_georeferenced() and (not io.file_exists(tree.opensfm_topocentric_reconstruction) or self.rerun()):
-            octx.run('export_geocoords --reconstruction --proj "%s" --offset-x %s --offset-y %s' % 
-                (reconstruction.georef.proj4(), reconstruction.georef.utm_east_offset, reconstruction.georef.utm_north_offset))
+            octx.export_geocoords(reconstruction.georef.proj4(), reconstruction.georef.utm_offset())
             shutil.move(tree.opensfm_reconstruction, tree.opensfm_topocentric_reconstruction)
             shutil.move(tree.opensfm_geocoords_reconstruction, tree.opensfm_reconstruction)
         else:
@@ -122,6 +121,13 @@ class ODMOpenSfMStage(types.ODM_Stage):
         if not io.file_exists(updated_config_flag_file) or self.rerun():
             octx.update_config({'undistorted_image_max_size': outputs['undist_image_max_size']})
             octx.touch(updated_config_flag_file)
+
+        # OpenSfM has no default for the width of the views it cuts a panorama
+        # into. Written on every run, not behind the flag file, so that a
+        # project that stopped without it can continue.
+        panorama_view_width = octx.panorama_view_width(outputs['undist_image_max_size'])
+        if panorama_view_width is not None:
+            octx.update_config({'depthmap_resolution': panorama_view_width})
 
         # Undistorted images will be used for texturing / MVS
 
