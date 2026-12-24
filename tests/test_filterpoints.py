@@ -43,9 +43,10 @@ def _write_ply(path, points):
         f.write("property uchar red\n")
         f.write("property uchar green\n")
         f.write("property uchar blue\n")
+        f.write("property uchar views\n")
         f.write("end_header\n")
         for x, y, z in points:
-            f.write("%.3f %.3f %.3f 128 128 128\n" % (x, y, z))
+            f.write("%.3f %.3f %.3f 128 128 128 3\n" % (x, y, z))
 
 
 def _write_reconstruction(path, shot_positions, points, gps_accuracy=1.0):
