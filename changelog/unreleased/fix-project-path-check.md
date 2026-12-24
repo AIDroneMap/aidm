@@ -1,0 +1,1 @@
+- A project folder whose path the shell would change stops the run at its start with a message naming the path and character, before any file changes. Band names read back from `images.json` are cleaned with the same function used when reading an image (#243). Evidence: `tests/test_user_text.py` and `tests/test_photo.py`.

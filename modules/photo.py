@@ -22,6 +22,11 @@ XMP_PREFIX_SIZE = 1024 * 1024
 
 projections = ['perspective', 'fisheye', 'fisheye_opencv', 'brown', 'dual', 'equirectangular', 'spherical']
 
+
+def sanitize_band_name(name):
+    """Keep only ASCII letters and digits in a band name used in folder paths."""
+    return re.sub('[^A-Za-z0-9]+', '', name)
+
 def find_xmp_packet(file, prefix_size=XMP_PREFIX_SIZE):
     """
     Return the raw bytes of the first XMP packet in a binary file, or None.
@@ -625,7 +630,7 @@ class ODM_Photo:
                 self.band_name = band_aliases.get(matches.group(2), matches.group(2))
 
         # Sanitize band name since we use it in folder paths
-        self.band_name = re.sub('[^A-Za-z0-9]+', '', self.band_name)
+        self.band_name = sanitize_band_name(self.band_name)
 
         self.compute_focal(tags, merged_xtags)
         self.compute_opk()

@@ -229,5 +229,124 @@ class TestRunWithoutShell(unittest.TestCase):
             return False
 
 
+class TestProjectPath(unittest.TestCase):
+    def snapshot(self, root):
+        entries = []
+        for folder, dirs, files in os.walk(root):
+            dirs.sort()
+            for name in sorted(files):
+                path = os.path.join(folder, name)
+                with open(path, "rb") as f:
+                    entries.append((os.path.relpath(path, root), f.read()))
+        return entries
+
+    def make_project(self, parent, name):
+        project = os.path.join(parent, name)
+        os.makedirs(os.path.join(project, "opensfm"))
+        os.makedirs(os.path.join(project, "images"))
+        with open(os.path.join(project, "options.json"), "w", encoding="utf-8") as f:
+            f.write("{}")
+        with open(os.path.join(project, "opensfm", "keep.txt"), "w", encoding="utf-8") as f:
+            f.write("keep")
+        return project
+
+    def test_finds_unsafe_chars_on_posix(self):
+        with mock.patch.object(sys, "platform", "linux"):
+            for path, expected in (
+                ("/tmp/a$b/proj", "$"),
+                ("/tmp/a${b}/proj", "$"),
+                ("/tmp/a$(b)/proj", "$"),
+                ("/tmp/a$1/proj", "$"),
+                ("/tmp/a$?/proj", "$"),
+                ("/tmp/a$$/proj", "$"),
+                ("/tmp/a$/proj", "$"),
+                ("/tmp/a`b/proj", "`"),
+                ('/tmp/a"b/proj', '"'),
+                ("/tmp/a\\b/proj", "\\"),
+                ("/tmp/a ' & ; (b) café/proj", None),
+                ("/tmp/a%TEMP%b/proj", None),
+            ):
+                with self.subTest(path=path):
+                    self.assertEqual(system.find_unsafe_shell_char(path), expected)
+
+    def test_finds_unsafe_chars_on_windows(self):
+        with mock.patch.object(sys, "platform", "win32"):
+            for path, expected in (
+                (r"C:\work\%TEMP%\proj", "%"),
+                (r"C:\work\a%b%c\proj", "%"),
+                (r'C:\work\a"b\proj', '"'),
+                (r"C:\work\proj", None),
+                (r"C:\work\50% done\proj", None),
+                (r"C:\work\a%%b\proj", None),
+                (r"C:\work\a ' & ; (b) café\proj", None),
+            ):
+                with self.subTest(path=path):
+                    self.assertEqual(system.find_unsafe_shell_char(path), expected)
+
+    @unittest.skipIf(sys.platform == "win32", "POSIX paths cannot be created on Windows")
+    def test_run_stops_before_changing_files_for_unsafe_project_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for label, name, ch in (
+                ("dollar", "proj_$HOME", "$"),
+                ("backtick", "proj_`id`", "`"),
+                ("quote", 'proj_"x"', '"'),
+                ("backslash", "proj_a\\b", "\\"),
+            ):
+                with self.subTest(case=label):
+                    project = self.make_project(tmp, name)
+                    before = self.snapshot(project)
+                    res = subprocess.run(
+                        [sys.executable, os.path.join(ROOT, "run.py"), "--project-path", tmp, "--rerun-all", name],
+                        cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                    )
+                    self.assertNotEqual(res.returncode, 0)
+                    self.assertIn(project, res.stdout)
+                    self.assertIn("'%s'" % ch, res.stdout)
+                    self.assertEqual(self.snapshot(project), before)
+
+    @unittest.skipIf(sys.platform == "win32", "POSIX paths cannot be created on Windows")
+    def test_run_stops_for_relative_path_inside_unsafe_parent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            parent = os.path.join(tmp, "dir_$x")
+            project = self.make_project(parent, "proj")
+            before = self.snapshot(project)
+            res = subprocess.run(
+                [sys.executable, os.path.join(ROOT, "run.py"), "--project-path", ".", "proj"],
+                cwd=parent, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            )
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn(project, res.stdout)
+            self.assertIn("'$'", res.stdout)
+            self.assertEqual(self.snapshot(project), before)
+
+    @unittest.skipIf(sys.platform == "win32", "POSIX paths cannot be created on Windows")
+    def test_submodel_stops_before_changing_files_for_unsafe_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            submodels = os.path.join(tmp, "project", "submodels")
+            submodel = self.make_project(submodels, "submodel_$x")
+            before = self.snapshot(submodel)
+            argv = [sys.executable, os.path.join(ROOT, "run.py"), "--project-path", submodels, "submodel_$x"]
+            with contextlib.redirect_stdout(io.StringIO()) as printed:
+                with self.assertRaises(system.SubprocessException) as raised:
+                    system.run_submodel(argv)
+            self.assertEqual(raised.exception.errorCode, 1)
+            self.assertIn(submodel, printed.getvalue())
+            self.assertIn("'$'", printed.getvalue())
+            self.assertEqual(self.snapshot(submodel), before)
+
+    @unittest.skipIf(sys.platform == "win32", "POSIX paths cannot be created on Windows")
+    def test_run_accepts_safe_special_characters_in_project_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            name = "a ' & ; (b) café"
+            project = os.path.join(tmp, name)
+            os.makedirs(os.path.join(project, "images"))
+            res = subprocess.run(
+                [sys.executable, os.path.join(ROOT, "run.py"), "--project-path", tmp, name],
+                cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            )
+            self.assertNotIn("Cannot use project path", res.stdout)
+            self.assertIn("Not enough supported images", res.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()
