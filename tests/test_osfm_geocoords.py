@@ -142,6 +142,14 @@ class TestExportGeocoords(unittest.TestCase):
         self.assertLess(np.hypot(errors[:, 0], errors[:, 1]).max(), tolerance)
         self.assertLess(errors[:, 2].max(), tolerance)
 
+    def assert_points_in_place(self, survey, tolerance):
+        loaded = survey.exported()
+        self.assertEqual(set(loaded.points), {str(i) for i in range(len(survey.ground))})
+        positions = np.array([loaded.points[str(i)].coordinates for i in range(len(survey.ground))])
+        errors = np.abs(positions - survey.ground)
+        self.assertLess(np.hypot(errors[:, 0], errors[:, 1]).max(), tolerance)
+        self.assertLess(errors[:, 2].max(), tolerance)
+
     def test_flat_ground(self):
         for name, site in SITES.items():
             for tilt in (NADIR, TILTED):
@@ -149,6 +157,7 @@ class TestExportGeocoords(unittest.TestCase):
                     survey = self.survey(site, tilt)
                     survey.export()
                     self.assert_ground_in_place(survey, 0.01)
+                    self.assert_points_in_place(survey, 0.001)
 
     def test_slope(self):
         for tilt in (NADIR, TILTED):
@@ -156,6 +165,7 @@ class TestExportGeocoords(unittest.TestCase):
                 survey = self.survey((9.0, 45.0, 300.0), tilt, slope=0.25)
                 survey.export()
                 self.assert_ground_in_place(survey, 0.02)
+                self.assert_points_in_place(survey, 0.001)
 
     def test_poses_survive_save_and_load(self):
         survey = self.survey(CENTRAL_MERIDIAN, TILTED)
@@ -195,7 +205,7 @@ class TestExportGeocoords(unittest.TestCase):
                 np.testing.assert_array_equal(pose.get_origin(), expected.get_origin())
                 np.testing.assert_array_equal(pose.get_rotation_matrix(), expected.get_rotation_matrix())
 
-    def test_all_but_the_poses_stays(self):
+    def test_all_but_the_poses_and_point_coordinates_stay(self):
         survey = self.survey(SITES["zone edge"])
         with open(survey.octx.recon_file()) as f:
             topocentric = f.read()
@@ -212,6 +222,8 @@ class TestExportGeocoords(unittest.TestCase):
                 for item in reconstruction[group].values():
                     self.assertEqual(len(item.pop("rotation")), 3)
                     self.assertEqual(len(item.pop("translation")), 3)
+            for point in reconstruction["points"].values():
+                self.assertEqual(len(point.pop("coordinates")), 3)
         self.assertEqual(exported, command)
 
     def test_submodels_fit_together(self):
@@ -223,6 +235,7 @@ class TestExportGeocoords(unittest.TestCase):
         for half in halves:
             half.export()
             self.assert_ground_in_place(half, 0.02, min_visible=0.5)
+            self.assert_points_in_place(half, 0.001)
             visible, positions = half.triangulate()
             on_map = np.full(half.ground.shape, np.nan)
             on_map[visible] = positions
