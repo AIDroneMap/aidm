@@ -68,7 +68,9 @@ def find_rerun_stage(opts_json, args, rerun_stages, processopts, prev_args=None)
     if not ('rerun_is_set' in args or 'rerun_from_is_set' in args or 'rerun_all_is_set' in args):
         args_diff = compare_args(opts_json, args, rerun_stages, prev_args)
         if args_diff:
-            if 'split_is_set' in args:
+            if ('split_is_set' in args or
+                    'split_image_groups_is_set' in args or
+                    os.path.isfile(os.path.join(args.project_path, "image_groups.txt"))):
                 return processopts[processopts.index('dataset'):], args_diff
 
             try:
