@@ -1,0 +1,1 @@
+- Fixed `odm_filterpoints` in georeferenced jobs to drop points further from the camera area than ten times the flight height (at least 200 m) without changing `outputs['boundary']`, keeping `--boundary` and `--auto-boundary` first and warning with the reach before and after (verified by `tests/test_filterpoints.py` and the smoke test).

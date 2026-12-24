@@ -8,7 +8,8 @@ from modules.location import transformer
 from osgeo import ogr
 from modules.shots import get_origin
 
-def compute_boundary_from_shots(reconstruction_json, buffer=0, reconstruction_offset=(0, 0)):
+def shots_convex_hull(reconstruction_json, reconstruction_offset=(0, 0)):
+    """Return the 2D convex hull geometry of camera positions with GPS, or None if fewer than three exist."""
     if not os.path.isfile(reconstruction_json):
         raise IOError(reconstruction_json + " does not exist.")
 
@@ -32,10 +33,37 @@ def compute_boundary_from_shots(reconstruction_json, buffer=0, reconstruction_of
     if mp.GetGeometryCount() < 3:
         return None
 
-    convexhull = mp.ConvexHull()
+    return mp.ConvexHull()
+
+def compute_boundary_from_shots(reconstruction_json, buffer=0, reconstruction_offset=(0, 0)):
+    convexhull = shots_convex_hull(reconstruction_json, reconstruction_offset)
+    if convexhull is None:
+        return None
+
     boundary = convexhull.Buffer(buffer)
 
     return load_boundary(boundary.ExportToJson())
+
+def extent_contained_in_geometry(extent, geom):
+    """Return True when all four corners of extent intersect the convex geometry geom."""
+    for x in (extent['minx'], extent['maxx']):
+        for y in (extent['miny'], extent['maxy']):
+            p = ogr.Geometry(ogr.wkbPoint)
+            p.AddPoint_2D(x, y)
+            if not geom.Intersects(p):
+                return False
+    return True
+
+def extent_distance_from_envelope(extent, envelope):
+    """Return the largest XY distance that extent reaches beyond an OGR envelope (minx, maxx, miny, maxy)."""
+    minx, maxx, miny, maxy = envelope
+    return max(
+        0.0,
+        minx - extent['minx'],
+        extent['maxx'] - maxx,
+        miny - extent['miny'],
+        extent['maxy'] - maxy,
+    )
 
 def load_boundary(boundary_json, reproject_to_proj4=None):
     if not isinstance(boundary_json, str):
