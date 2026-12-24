@@ -99,7 +99,6 @@ def filter(input_point_cloud, output_point_cloud, output_stats, standard_deviati
     
     boundary_json_file = None
     if boundary is not None:
-        log.INFO("Boundary {}".format(boundary))
         fd, boundary_json_file = tempfile.mkstemp(suffix='.boundary.json')
         os.close(fd)
         with open(boundary_json_file, 'w') as f:
