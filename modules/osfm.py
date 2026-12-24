@@ -24,7 +24,7 @@ from opensfm.types import Reconstruction
 from opensfm import report
 from modules.multispectral import get_photos_by_band
 from modules.gpu import has_gpu
-from opensfm import multiview, exif, geo, pygeometry
+from opensfm import multiview, exif, pygeometry
 
 
 # What the opensfm stage writes in its folder after the reconstruction.
@@ -718,7 +718,7 @@ class OSFMContext:
         northing, a true rotation, and a height above the ground it sees that
         follows the map scale. The rays then meet the ground at its map position.
         The ground level comes from the sparse points of tracks.csv that the
-        camera sees.
+        camera sees. Each sparse point takes its exact map position.
         :param proj4 (str) map projection
         :param offset ((float, float)) easting and northing to subtract
         """
@@ -734,7 +734,8 @@ class OSFMContext:
         reconstructions = data.load_reconstruction()
         for r in reconstructions:
             points = list(r.points.values())
-            heights = to_map([p.coordinates for p in points])[:, 2]
+            positions = to_map([p.coordinates for p in points])
+            heights = positions[:, 2]
             height_of = dict(zip((p.id for p in points), heights))
 
             for instance in r.rig_instances.values():
@@ -745,10 +746,8 @@ class OSFMContext:
                 ground = np.median(seen if seen else heights)
                 instance.pose = pose_to_map(instance.pose, ground, to_map)
 
-            # The sparse points take one linear transform
-            t = geo.get_proj_transform_matrix(reference, project, offset)
-            for p in points:
-                p.coordinates = list(np.dot(t[:3, :3], p.coordinates) + t[:3, 3])
+            for p, position in zip(points, positions):
+                p.coordinates = list(position)
 
         data.save_reconstruction(reconstructions, "reconstruction.geocoords.json")
 
