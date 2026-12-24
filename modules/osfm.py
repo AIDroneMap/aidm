@@ -14,6 +14,7 @@ from modules import context
 from modules import camera
 from modules import location
 from modules.gcp import GCPFile
+from modules.journal import remove, write_atomic
 from modules.photo import find_largest_photo_dims, find_largest_photo
 from opensfm.large import metadataset
 from opensfm.large import tools
@@ -26,10 +27,80 @@ from modules.gpu import has_gpu
 from opensfm import multiview, exif
 
 
+# What the opensfm stage writes in its folder after the reconstruction.
+# A split job puts none of these in the folder of a submodel.
+AFTER_RECONSTRUCTION = {
+    "added_shots_done.txt",
+    "camera_mappings.npz",
+    "reconstruction.backup.json",
+    "reconstruction.backup.json.tmp",
+    "reconstruction.geocoords.json",
+    "reconstruction.ply",
+    "reconstruction.topocentric.json",
+    "stats",
+    "undistorted",
+    "updated_config.txt",
+}
+
 class OSFMContext:
-    def __init__(self, opensfm_project_path):
+    def __init__(self, opensfm_project_path, journal=None):
+        """
+        :param journal RunJournal of the stage that uses this folder, to record
+            the features and the matches when they are finished
+        """
         self.opensfm_project_path = opensfm_project_path
-    
+        self.journal = journal
+
+    def finish_step(self, step):
+        if self.journal is not None:
+            self.journal.finish_step(step)
+
+    def split_input(self):
+        """
+        :return what a split job put in this folder, None if this is not a submodel
+        """
+        if not io.dir_exists(self.opensfm_project_path) or not is_submodel(self.opensfm_project_path):
+            return None
+        return sorted(set(os.listdir(self.opensfm_project_path)) - AFTER_RECONSTRUCTION)
+
+    def discard_unfinished(self, journal):
+        """
+        After a stop, delete everything in this folder that the journal does
+        not know as finished or as the input of a submodel
+        """
+        if not io.dir_exists(self.opensfm_project_path):
+            return
+
+        # The later steps replace reconstruction.json and keep the original
+        # aside. The backup is made from the georeferenced one, so it goes first.
+        topocentric = self.path("reconstruction.topocentric.json")
+        if io.file_exists(topocentric):
+            remove(self.recon_backup_file())
+            os.replace(topocentric, self.recon_file())
+        elif io.file_exists(self.recon_backup_file()):
+            os.replace(self.recon_backup_file(), self.recon_file())
+
+        entries = set(os.listdir(self.opensfm_project_path))
+        keep = set(journal.split_input or [])
+
+        # The matches point into the features, so they are worth nothing alone
+        features = journal.has_step("features")
+        matches = features and journal.has_step("matches")
+        reconstruction = journal.has_step("reconstruction")
+        if features:
+            # setup() reads config.yaml to see if the features still apply
+            keep |= {"features", "reports", "config.yaml"}
+        if matches:
+            keep.add("matches")
+        if reconstruction:
+            keep |= entries - AFTER_RECONSTRUCTION
+        journal.keep_steps(lambda s: (s == "features" and features) or
+                                     (s == "matches" and matches) or
+                                     (s == "reconstruction" and reconstruction))
+
+        for entry in entries - keep:
+            remove(self.path(entry))
+
     def run(self, command):
         osfm_bin = os.path.join(context.opensfm_path, 'bin', 'opensfm')
         system.run('"%s" %s "%s"' %
@@ -71,6 +142,9 @@ class OSFMContext:
             rs_file = self.path('rs_done.txt')
 
             if not io.file_exists(rs_file) or rerun:
+                if self.journal is not None:
+                    # The correction writes into the features
+                    self.journal.keep_steps(lambda s: s not in ("features", "matches"))
                 self.run('correct_rolling_shutter')
 
                 log.INFO("Re-running the reconstruction pipeline")
@@ -341,8 +415,8 @@ class OSFMContext:
             # write config file
             log.INFO(config)
             config_filename = self.get_config_file_path()
-            with open(config_filename, 'w') as fout:
-                fout.write("\n".join(config))
+            self.discard_other_features(feature_type)
+            write_atomic(config_filename, "\n".join(config))
             
             # Keep a reference_lla.json supplied with a remote submodel
             # (rerun deletes the OpenSfM folder before reaching this line)
@@ -353,6 +427,22 @@ class OSFMContext:
                     log.INFO("Keeping existing reference_lla.json")
         else:
             log.WARNING("%s already exists, not rerunning OpenSfM setup" % list_path)
+
+    def discard_other_features(self, feature_type):
+        """
+        Delete the features kept from a stopped run if they are of another
+        type. The type can change with the machine, for example without a GPU.
+        """
+        if self.journal is None or not self.journal.has_step("features") or \
+           "features" in (self.journal.split_input or []):
+            return
+        with open(self.get_config_file_path()) as f:
+            previous = yaml.safe_load(f)
+        if previous.get("feature_type") != feature_type:
+            log.WARNING("The feature type is now %s, computing the features again" % feature_type)
+            self.journal.keep_steps(lambda s: s not in ("features", "matches"))
+            remove(self.path("features"))
+            remove(self.path("matches"))
 
     def get_config_file_path(self):
         return os.path.join(self.opensfm_project_path, 'config.yaml')
@@ -419,6 +509,7 @@ class OSFMContext:
             self.run('detect_features')
         else:
             log.WARNING('Detect features already done: %s exists' % features_dir)
+        self.finish_step("features")
 
         self.match_features(rerun)
 
@@ -428,6 +519,7 @@ class OSFMContext:
             self.run('match_features')
         else:
             log.WARNING('Match features already done: %s exists' % matches_dir)
+        self.finish_step("matches")
 
     def align_reconstructions(self, rerun):
         alignment_file = self.path('alignment_done.txt')
@@ -450,6 +542,26 @@ class OSFMContext:
 
     def path(self, *paths):
         return os.path.join(self.opensfm_project_path, *paths)
+
+    def discard_reconstruction(self, with_features=False):
+        """
+        Delete what a stopped reconstruction of this submodel left behind
+        :param with_features True if the submodel has features of its own,
+            not those of the job
+        """
+        names = ["tracks.csv", "reconstruction.json", "rs_done.txt"]
+        if with_features:
+            names += ["features", "matches"]
+        for name in names:
+            remove(self.path(name))
+        remove(self.path("..", "cameras.json"))
+
+    def discard_alignment(self):
+        """Give this submodel back the reconstruction it had before the alignment"""
+        remove(self.path("reconstruction.aligned.json"))
+        unaligned = self.path("reconstruction.unaligned.json")
+        if io.file_exists(unaligned):
+            os.replace(unaligned, self.recon_file())
 
     def extract_cameras(self, output, rerun=False):
         if not os.path.exists(output) or rerun:
@@ -489,11 +601,9 @@ class OSFMContext:
             log.INFO("Restored reconstruction.json")
 
     def backup_reconstruction(self):
-        if os.path.exists(self.recon_backup_file()):
-            os.remove(self.recon_backup_file())
-            
         log.INFO("Backing up reconstruction")
-        shutil.copyfile(self.recon_file(), self.recon_backup_file())
+        with open(self.recon_file(), 'rb') as f:
+            write_atomic(self.recon_backup_file(), f.read())
 
     def recon_backup_file(self):
         return self.path("reconstruction.backup.json")
@@ -533,8 +643,7 @@ class OSFMContext:
                 for k, v in cfg_dict.items():
                     cfg[k] = v
                     log.INFO("%s: %s" % (k, v))
-                with open(cfg_file, 'w') as fout:
-                    fout.write(yaml.dump(cfg, default_flow_style=False))
+                write_atomic(cfg_file, yaml.dump(cfg, default_flow_style=False))
             except Exception as e:
                 log.WARNING("Cannot update configuration file %s: %s" % (cfg_file, str(e)))
         else:

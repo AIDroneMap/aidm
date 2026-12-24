@@ -11,6 +11,7 @@ from pyodm import Node, exceptions
 from pyodm.utils import AtomicCounter
 from pyodm.types import TaskStatus
 from modules.osfm import OSFMContext, get_submodel_args_dict, get_submodel_argv
+from modules.journal import RunJournal, sync
 
 try:
     import queue
@@ -25,14 +26,15 @@ class LocalRemoteExecutor:
     to use the processing power of the current machine as well as offloading tasks to a 
     network node.
     """
-    def __init__(self, nodeUrl, sfm_algorithm = 'incremental', rolling_shutter = False, rerun = False):
+    def __init__(self, nodeUrl, sfm_algorithm = 'incremental', rolling_shutter = False, rerun = False, journal = None):
         self.node = Node.from_url(nodeUrl)
         self.params = {
             'tasks': [],
             'threads': [],
             'sfm_algorithm': sfm_algorithm,
             'rolling_shutter': rolling_shutter,
-            'rerun': rerun
+            'rerun': rerun,
+            'journal': journal
         }
         self.node_online = True
 
@@ -288,6 +290,7 @@ class Task:
         return os.path.join(self.project_path, *paths)
 
     def touch(self, file):
+        sync() # What the file stands for has to be on the disk before it
         with open(file, 'w') as fout:
             fout.write("Done!\n")
 
@@ -439,19 +442,39 @@ class Task:
 
 
 class ReconstructionTask(Task):
+    # True when an earlier attempt of this run may have left files behind
+    attempted = False
+
+    def finish(self, octx):
+        if self.params['journal'] is not None:
+            self.params['journal'].finish_step("reconstruct/" + octx.name())
+
     def process_local(self):
         octx = OSFMContext(self.path("opensfm"))
+        if self.attempted:
+            octx.discard_reconstruction(with_features=True)
+        self.attempted = True
+
         log.INFO("==================================")
         log.INFO("Local Reconstruction %s" % octx.name())
         log.INFO("==================================")
         octx.feature_matching(self.params['rerun'])
         octx.create_tracks(self.params['rerun'])
         octx.reconstruct(self.params['sfm_algorithm'], self.params['rolling_shutter'], True, self.params['rerun'])
+        self.finish(octx)
     
     def process_remote(self, done):
         octx = OSFMContext(self.path("opensfm"))
-        if not octx.is_feature_matching_done() or not octx.is_reconstruction_done() or self.params['rerun']:
-            self.execute_remote_task(done, seed_files=["opensfm/exif", 
+
+        def handle_result(error = None):
+            if error is None:
+                self.finish(octx)
+            done(error=error)
+
+        if self.attempted or not octx.is_feature_matching_done() or not octx.is_reconstruction_done() or self.params['rerun']:
+            self.attempted = True
+            octx.discard_reconstruction(with_features=True)
+            self.execute_remote_task(handle_result, seed_files=["opensfm/exif", 
                                                 "opensfm/camera_models.json",
                                                 "opensfm/reference_lla.json"],
                                     seed_touch_files=["opensfm/split_merge_stop_at_reconstruction.txt"],
@@ -461,9 +484,12 @@ class ReconstructionTask(Task):
                                             "cameras.json"])
         else:
             log.INFO("Already processed feature matching and reconstruction for %s" % octx.name())
-            done()
+            handle_result()
 
 class ToolchainTask(Task):
+    def journal(self):
+        return RunJournal(self.project_path, config.processopts)
+
     def process_local(self):
         completed_file = self.path("toolchain_completed.txt")
         submodel_name = os.path.basename(self.project_path)
@@ -483,6 +509,7 @@ class ToolchainTask(Task):
             self.touch(completed_file)
         else:
             log.INFO("Already processed toolchain for %s" % submodel_name)
+            self.journal().close()
     
     def process_remote(self, done):
         completed_file = self.path("toolchain_completed.txt")
@@ -492,9 +519,13 @@ class ToolchainTask(Task):
             # Mark task as completed if no error
             if error is None:
                 self.touch(completed_file)
+                self.journal().close()
             done(error=error)
 
         if not os.path.exists(completed_file) or self.params['rerun']:
+            # The results are downloaded over what is here. If that stops
+            # halfway, a local run of this submodel has to start over.
+            self.journal().invalidate(OSFMContext(self.path("opensfm")).split_input())
             self.execute_remote_task(handle_result, seed_files=["opensfm/camera_models.json",
                                                 "opensfm/reference_lla.json",
                                                 "opensfm/reconstruction.json",

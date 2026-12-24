@@ -16,6 +16,8 @@ from modules.utils import add_raster_meta_tags
 
 
 class ODMDEMStage(types.ODM_Stage):
+    writes = ["odm_dem", "dsm_tiles", "dtm_tiles"]
+
     def process(self, args, outputs):
         tree = outputs['tree']
         reconstruction = outputs['reconstruction']

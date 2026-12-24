@@ -23,29 +23,54 @@ else
     processes=$(nproc)
 fi
 
+# Installs Ubuntu packages. The first argument names the step, the others go
+# to apt-get install. A failed install refreshes the package index and tries
+# again: a mirror answers 404 for the packages of an index older than itself.
+# After the last attempt the whole script stops.
+installpackages() {
+    local step=$1 attempts=20 sudo="" i
+    shift
+    if command -v sudo &> /dev/null; then
+        sudo=sudo
+    fi
+
+    for ((i = 1; i <= attempts; i++)); do
+        if $sudo apt-get install -y "$@"; then
+            return 0
+        fi
+        echo "Installing the $step failed (attempt $i of $attempts)" >&2
+        if [ "$i" -lt "$attempts" ]; then
+            sleep 30
+            $sudo apt-get update
+        fi
+    done
+    echo "ERROR: cannot install the $step after $attempts attempts. See the apt-get errors above." >&2
+    exit 1
+}
+
 ensure_prereqs() {
     export DEBIAN_FRONTEND=noninteractive
 
     if ! command -v sudo &> /dev/null; then
         echo "Installing sudo"
         apt-get update
-        apt-get install -y --no-install-recommends sudo
+        installpackages "sudo package" --no-install-recommends sudo
     else
         sudo apt-get update
     fi
 
     if ! command -v lsb_release &> /dev/null; then
         echo "Installing lsb_release"
-        sudo apt-get install -y --no-install-recommends lsb-release
+        installpackages "lsb-release package" --no-install-recommends lsb-release
     fi
 
     if ! command -v pkg-config &> /dev/null; then
         echo "Installing pkg-config"
-        sudo apt-get install -y --no-install-recommends pkg-config
+        installpackages "pkg-config package" --no-install-recommends pkg-config
     fi
 
     echo "Installing tzdata"
-    sudo apt-get install -y tzdata
+    installpackages "tzdata package" tzdata
 
     # UBUNTU_VERSION=$(lsb_release -r)
     # if [[ "$UBUNTU_VERSION" == *"24.04"* ]]; then
@@ -56,7 +81,7 @@ ensure_prereqs() {
     # fi
 
     echo "Installing Python PIP"
-    sudo apt-get install -y --no-install-recommends \
+    installpackages "Python packages" --no-install-recommends \
         python3-pip \
         python3-setuptools
     sudo pip3 install -U pip
@@ -67,108 +92,98 @@ installruntimedeps() {
     ensure_prereqs
     check_version
 
-    for i in {1..20}; do
-        sudo apt-get install -y --no-install-recommends \
-            gdal-bin \
-            libgdal34t64 \
-            libgeotiff5 \
-            libjsoncpp25 \
-            libspqr4 \
-            libssl3t64 \
-            libusb-1.0-0 \
-            proj-data \
-            procps \
-            python3 \
-            python3-gdal \
-            python3-pkg-resources \
-            python3-requests \
-            python3-setuptools \
-            libavcodec60 \
-            libavformat60 \
-            libflann1.9 \
-            libgtk2.0-0 \
-            libjpeg-turbo8 \
-            libopenjpip7 \
-            liblapack3 \
-            libtcmalloc-minimal4t64 \
-            libpng16-16 \
-            libproj25 \
-            libswscale7 \
-            libtbb12 \
-            libtiff6 \
-            libwebpdemux2 \
-            libxext6 \
-            libamd3 \
-            libcamd3 \
-            libccolamd3 \
-            libcholmod5 \
-            libcolamd3 \
-            libcxsparse4 \
-            libgoogle-glog0v6t64 \
-            libsuitesparseconfig7 \
-            libboost-program-options1.83.0 \
-            libboost-iostreams1.83.0 \
-            libboost-serialization1.83.0 \
-            libboost-system1.83.0 \
-            libgoogle-perftools4t64
-        break
-        echo "Attempt $i failed, sleeping..."
-        sleep 30
-    done
+    installpackages "runtime dependencies" --no-install-recommends \
+        gdal-bin \
+        libgdal34t64 \
+        libgeotiff5 \
+        libjsoncpp25 \
+        libspqr4 \
+        libssl3t64 \
+        libusb-1.0-0 \
+        proj-data \
+        procps \
+        python3 \
+        python3-gdal \
+        python3-pkg-resources \
+        python3-requests \
+        python3-setuptools \
+        libavcodec60 \
+        libavformat60 \
+        libflann1.9 \
+        libgtk2.0-0 \
+        libjpeg-turbo8 \
+        libopenjpip7 \
+        liblapack3 \
+        libtcmalloc-minimal4t64 \
+        libpng16-16 \
+        libproj25 \
+        libswscale7 \
+        libtbb12 \
+        libtiff6 \
+        libwebpdemux2 \
+        libxext6 \
+        libamd3 \
+        libcamd3 \
+        libccolamd3 \
+        libcholmod5 \
+        libcolamd3 \
+        libcxsparse4 \
+        libgoogle-glog0v6t64 \
+        libsuitesparseconfig7 \
+        libboost-program-options1.83.0 \
+        libboost-iostreams1.83.0 \
+        libboost-serialization1.83.0 \
+        libboost-system1.83.0 \
+        libgoogle-perftools4t64
 }
 
 installbuilddeps(){
     echo "Installing build dependencies"
 
-    for i in {1..20}; do
-        sudo apt-get install -y --no-install-recommends \
-            build-essential \
-            cmake \
-            gdal-bin \
-            gfortran \
-            git \
-            libgdal-dev \
-            libgeotiff-dev \
-            libjsoncpp-dev \
-            libssl-dev \
-            libusb-1.0-0-dev \
-            ninja-build \
-            pkg-config \
-            python3-dev \
-            python3-gdal \
-            python3-pip \
-            python3-setuptools \
-            python3-wheel \
-            rsync \
-            swig3.0 \
-            libavcodec-dev \
-            libavformat-dev \
-            libeigen3-dev \
-            libflann-dev \
-            libgtk2.0-dev \
-            libjpeg-dev \
-            liblapack-dev \
-            libtcmalloc-minimal4t64 \
-            libopenjpip7 \
-            libpng-dev \
-            libproj-dev \
-            libswscale-dev \
-            libtbb-dev \
-            libtiff-dev \
-            libxext-dev \
-            proj-bin \
-            libgoogle-glog-dev \
-            libsuitesparse-dev \
-            libcgal-dev \
-            libboost-program-options-dev \
-            libboost-iostreams-dev \
-            libboost-serialization-dev \
-            libboost-system-dev \
-            libgoogle-perftools-dev
-        break
-        echo "Attempt $i failed, sleeping..."
-        sleep 30
-    done
+    installpackages "build dependencies" --no-install-recommends \
+        build-essential \
+        cmake \
+        gdal-bin \
+        gfortran \
+        git \
+        libgdal-dev \
+        libgeotiff-dev \
+        libjsoncpp-dev \
+        libssl-dev \
+        libusb-1.0-0-dev \
+        ninja-build \
+        pkg-config \
+        python3-dev \
+        python3-gdal \
+        python3-pip \
+        python3-setuptools \
+        python3-wheel \
+        rsync \
+        swig3.0 \
+        libavcodec-dev \
+        libavformat-dev \
+        libeigen3-dev \
+        libflann-dev \
+        libgtk2.0-dev \
+        libjpeg-dev \
+        liblapack-dev \
+        libtcmalloc-minimal4t64 \
+        libopenjpip7 \
+        libpng-dev \
+        libproj-dev \
+        libswscale-dev \
+        libtbb-dev \
+        libtiff-dev \
+        libxext-dev \
+        proj-bin \
+        libgoogle-glog-dev \
+        libsuitesparse-dev \
+        libcgal-dev \
+        libboost-program-options-dev \
+        libboost-iostreams-dev \
+        libboost-serialization-dev \
+        libboost-system-dev \
+        libgoogle-perftools-dev
 }
 
 installreqs() {
@@ -273,6 +288,7 @@ usage() {
     echo "Commands:"
     echo "  install"
     echo "  installruntimedeps"
+    echo "  installpackages <name of the step> <apt-get install arguments>"
     echo "  reinstall"
     echo "  uninstall"
     echo "  installreqs"
@@ -280,9 +296,9 @@ usage() {
     echo "  help"
 }
 
-if [[ $1 =~ ^(install|installruntimedeps|reinstall|uninstall|installreqs|clean)$ ]]; then
+if [[ $1 =~ ^(install|installruntimedeps|installpackages|reinstall|uninstall|installreqs|clean)$ ]]; then
     RUNPATH="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
-    "$1"
+    "$@"
 else
     echo "Invalid command"
     usage
