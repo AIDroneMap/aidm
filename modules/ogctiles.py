@@ -55,6 +55,8 @@ def build_textured_model(input_obj, output_path, reference_lla = None, model_bou
         except Exception as e:
             log.WARNING("Cannot read %s: %s" % (model_bounds_file, str(e)))
 
+    tileset_path = os.path.join(output_path, "tileset.json")
+    built = False
     try:
         kwargs = {
             'input': input_obj,
@@ -65,9 +67,25 @@ def build_textured_model(input_obj, output_path, reference_lla = None, model_bou
             'alt': alt,
         }
         system.run('Obj2Tiles "{input}" "{output}" -t --divisions {divisions} --lat {lat} --lon {lon} --alt {alt} '.format(**kwargs))
+        built = True
 
     except Exception as e:
         log.WARNING("Cannot build 3D tiles textured model: %s" % str(e))
+
+    if not os.path.isfile(tileset_path):
+        if built:
+            log.WARNING(
+                "3D tiles model is incomplete: %s is missing. "
+                "Obj2Tiles can exit without writing it when it cannot read a texture, "
+                "such as float or 16-bit textures from calibrated multispectral or thermal jobs."
+                % tileset_path
+            )
+        if io.dir_exists(output_path):
+            log.WARNING("Removing incomplete 3D tiles model directory %s so the next start tries again." % output_path)
+            try:
+                shutil.rmtree(output_path)
+            except OSError as e:
+                log.WARNING("Cannot remove incomplete 3D tiles model directory %s: %s" % (output_path, str(e)))
 
 def build_pointcloud(input_pointcloud, output_path, max_concurrency, rerun=False):
     if not os.path.isfile(input_pointcloud):
