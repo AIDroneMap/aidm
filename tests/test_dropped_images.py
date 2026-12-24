@@ -1,5 +1,7 @@
+import contextlib
 import io
 import os
+import re
 import shutil
 import tempfile
 import unittest
@@ -8,9 +10,12 @@ from unittest import mock
 import numpy as np
 from PIL import Image
 import rasterio
+from rasterio.errors import RasterioError
 
 from modules import config, get_image_size
 from stages.dataset import ODMLoadDatasetStage
+
+ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*m")
 
 
 def write_tiff(path, bands, width=16, height=16):
@@ -31,6 +36,11 @@ def write_jpeg(path, width=64, height=48):
     Image.new("RGB", (width, height), (10, 20, 30)).save(path, format="JPEG")
 
 
+def pillow_error(path):
+    with Image.open(path):
+        raise AssertionError("Expected Pillow to fail opening %s" % path)
+
+
 class TestDroppedImages(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
@@ -46,10 +56,22 @@ class TestDroppedImages(unittest.TestCase):
     def run_stage(self):
         stage = ODMLoadDatasetStage("dataset", self.args, progress=5.0)
         outputs = {}
-        with mock.patch("stages.dataset.log.WARNING") as warning:
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
             stage.process(self.args, outputs)
-        messages = [c.args[0] for c in warning.call_args_list if c.args]
-        return outputs["reconstruction"].photos, messages
+        warnings = []
+        for line in buf.getvalue().splitlines():
+            clean = ANSI_ESCAPE_RE.sub("", line)
+            if clean.startswith("[WARNING] "):
+                warnings.append(clean[len("[WARNING] "):])
+        return outputs["reconstruction"].photos, warnings
+
+    def reader_reason(self, path):
+        with self.assertRaises(Exception) as ctx:
+            pillow_error(path)
+        reason = str(ctx.exception)
+        self.assertTrue(reason)
+        return reason
 
     def test_six_band_tiff_reports_band_count_and_advice(self):
         write_tiff(os.path.join(self.images_dir, "stacked.tif"), bands=6)
@@ -59,37 +81,54 @@ class TestDroppedImages(unittest.TestCase):
         photos, warnings = self.run_stage()
 
         self.assertEqual(sorted(p.filename for p in photos), ["four_bands.tif", "good.jpg"])
-        dropped = [m for m in warnings if m.startswith("stacked.tif will not be used")]
+        dropped = [m for m in warnings if m.startswith("stacked.tif will not be used: ")]
         self.assertEqual(len(dropped), 1, warnings)
         self.assertIn("6 bands", dropped[0])
         self.assertIn("one file for each band", dropped[0])
         self.assertNotIn("corrupted", dropped[0].lower())
 
-    def test_empty_and_cutoff_images_report_reader_reason(self):
+    def test_empty_cutoff_and_unreadable_tiff_report_reader_reason(self):
         write_jpeg(os.path.join(self.images_dir, "good.jpg"))
-        open(os.path.join(self.images_dir, "empty.jpg"), "wb").close()
+        empty_jpg = os.path.join(self.images_dir, "empty.jpg")
+        open(empty_jpg, "wb").close()
 
+        cutoff_jpg = os.path.join(self.images_dir, "cutoff.jpg")
         buf = io.BytesIO()
         Image.new("RGB", (64, 48), (10, 20, 30)).save(buf, format="JPEG")
-        with open(os.path.join(self.images_dir, "cutoff.jpg"), "wb") as f:
+        with open(cutoff_jpg, "wb") as f:
             f.write(buf.getvalue()[:20])
+
+        unreadable_tif = os.path.join(self.images_dir, "unreadable.tif")
+        with open(unreadable_tif, "wb") as f:
+            f.write(b"II*\x00broken")
+
+        # Confirm the TIFF also fails the rasterio band probe.
+        with self.assertRaises((RasterioError, OSError)):
+            with rasterio.open(unreadable_tif):
+                pass
+
+        expected = {
+            "empty.jpg": self.reader_reason(empty_jpg),
+            "cutoff.jpg": self.reader_reason(cutoff_jpg),
+            "unreadable.tif": self.reader_reason(unreadable_tif),
+        }
 
         photos, warnings = self.run_stage()
 
         self.assertEqual([p.filename for p in photos], ["good.jpg"])
-        for name in ("empty.jpg", "cutoff.jpg"):
+        for name, expected_reason in expected.items():
             with self.subTest(name=name):
                 prefix = "%s seems corrupted and will not be used: " % name
                 matched = [m for m in warnings if m.startswith(prefix)]
                 self.assertEqual(len(matched), 1, warnings)
-                reason = matched[0][len(prefix):].strip()
-                self.assertTrue(reason, matched[0])
-                self.assertNotIn("NoneType", reason)
+                self.assertIn(expected_reason, matched[0])
 
     def test_filename_with_percent_is_logged_as_text(self):
         write_jpeg(os.path.join(self.images_dir, "good.jpg"))
         name = "bad%s.jpg"
-        open(os.path.join(self.images_dir, name), "wb").close()
+        path = os.path.join(self.images_dir, name)
+        open(path, "wb").close()
+        expected_reason = self.reader_reason(path)
 
         photos, warnings = self.run_stage()
 
@@ -97,6 +136,7 @@ class TestDroppedImages(unittest.TestCase):
         prefix = "%s seems corrupted and will not be used: " % name
         matched = [m for m in warnings if m.startswith(prefix)]
         self.assertEqual(len(matched), 1, warnings)
+        self.assertIn(expected_reason, matched[0])
 
     def test_good_images_do_not_open_rasterio(self):
         good_jpg = os.path.join(self.images_dir, "good.jpg")
