@@ -44,6 +44,19 @@ def find_xmp_packet(file, prefix_size=XMP_PREFIX_SIZE):
         return img_bytes[xmp_start:xmp_end + 12]
     return None
 
+def normalize_xmp_tags(xtags):
+    """Return a copy of one XMP block dict with leading '@' removed from keys.
+
+    xmltodict prefixes XML attributes with '@' and leaves child elements bare.
+    When both appear in one block, the non-None element value wins.
+    """
+    normalized = {}
+    for key, value in xtags.items():
+        name = key[1:] if key.startswith('@') else key
+        if name not in normalized or (value is not None and (normalized[name] is None or not key.startswith('@'))):
+            normalized[name] = value
+    return normalized
+
 # The signature box that opens a JPEG XL container (ISO/IEC 18181-2)
 JXL_SIGNATURE = b'\x00\x00\x00\x0cJXL \r\n\x87\n'
 
@@ -290,7 +303,7 @@ class ODM_Photo:
             raise PhotoCorruptedException(str(e))
 
         tags = {}
-        xtags = {}
+        focal_xtags = {}
 
         with open(_path_file, 'rb') as f:
             tags = read_exif_tags(f)
@@ -396,16 +409,18 @@ class ODM_Photo:
             f.seek(0)
             xmp = self.get_xmp(f)
 
-            for xtags in xmp:
+            for raw_xtags in xmp:
                 try:
-                    band_name = self.get_xmp_tag(xtags, ['Camera:BandName', '@Camera:BandName', 'FLIR:BandName'])
+                    xtags = normalize_xmp_tags(raw_xtags)
+                    focal_xtags.update(xtags)
+
+                    band_name = self.get_xmp_tag(xtags, ['Camera:BandName', 'FLIR:BandName'])
                     if band_name is not None:
                         self.band_name = band_name.replace(" ", "")
 
                     self.set_attr_from_xmp_tag('band_index', xtags, [
                         'DLS:SensorId', # Micasense RedEdge
-                        '@Camera:RigCameraIndex', # Parrot Sequoia, Sentera 21244-00_3.2MP-GS-0001
-                        'Camera:RigCameraIndex', # MicaSense Altum
+                        'Camera:RigCameraIndex', # Parrot Sequoia, Sentera 21244-00_3.2MP-GS-0001, MicaSense Altum
                     ])
 
                     self.set_attr_from_xmp_tag('radiometric_calibration', xtags, [
@@ -441,76 +456,76 @@ class ODM_Photo:
                     ], float)
 
                     self.set_attr_from_xmp_tag('capture_uuid', xtags, [
-                        '@drone-dji:CaptureUUID', # DJI
+                        'drone-dji:CaptureUUID', # DJI
                         'MicaSense:CaptureId', # MicaSense Altum
-                        '@Camera:ImageUniqueID', # sentera 6x
-                        '@Camera:CaptureUUID', # Parrot Sequoia
+                        'Camera:ImageUniqueID', # sentera 6x
+                        'Camera:CaptureUUID', # Parrot Sequoia
                     ])
 
                     self.set_attr_from_xmp_tag('gain', xtags, [
-                        '@drone-dji:SensorGain'
+                        'drone-dji:SensorGain'
                     ], float)
 
                     self.set_attr_from_xmp_tag('gain_adjustment', xtags, [
-                        '@drone-dji:SensorGainAdjustment'
+                        'drone-dji:SensorGainAdjustment'
                     ], float)
 
                     # Camera make / model for some cameras is stored in the XMP
                     if self.camera_make == '':
                         self.set_attr_from_xmp_tag('camera_make', xtags, [
-                            '@tiff:Make'
+                            'tiff:Make'
                         ])
                     if self.camera_model == '':
                         self.set_attr_from_xmp_tag('camera_model', xtags, [
-                            '@tiff:Model'
+                            'tiff:Model'
                         ])
 
                     # DJI GPS tags
                     self.set_attr_from_xmp_tag('longitude', xtags, [
-                        '@drone-dji:Longitude'
+                        'drone-dji:Longitude'
                     ], float)
                     self.set_attr_from_xmp_tag('latitude', xtags, [
-                        '@drone-dji:Latitude'
+                        'drone-dji:Latitude'
                     ], float)
                     self.set_attr_from_xmp_tag('altitude', xtags, [
-                        '@drone-dji:AbsoluteAltitude'
+                        'drone-dji:AbsoluteAltitude'
                     ], float)
                     self.set_attr_from_xmp_tag('relative_altitude', xtags, [
-                        '@drone-dji:RelativeAltitude'
+                        'drone-dji:RelativeAltitude'
                     ], float)
 
                     # Phantom 4 RTK
-                    if '@drone-dji:RtkStdLon' in xtags:
-                        rtk_flag = self.get_xmp_tag(xtags, '@drone-dji:RtkFlag')
+                    if 'drone-dji:RtkStdLon' in xtags:
+                        rtk_flag = self.get_xmp_tag(xtags, 'drone-dji:RtkFlag')
                         if rtk_flag is None or int(float(rtk_flag)) == 50: # 50 = RTK fixed
-                            y = float(self.get_xmp_tag(xtags, '@drone-dji:RtkStdLon'))
-                            x = float(self.get_xmp_tag(xtags, '@drone-dji:RtkStdLat'))
+                            y = float(self.get_xmp_tag(xtags, 'drone-dji:RtkStdLon'))
+                            x = float(self.get_xmp_tag(xtags, 'drone-dji:RtkStdLat'))
                             self.gps_xy_stddev = max(x, y)
 
-                            if '@drone-dji:RtkStdHgt' in xtags:
-                                self.gps_z_stddev = float(self.get_xmp_tag(xtags, '@drone-dji:RtkStdHgt'))
+                            if 'drone-dji:RtkStdHgt' in xtags:
+                                self.gps_z_stddev = float(self.get_xmp_tag(xtags, 'drone-dji:RtkStdHgt'))
                     else:
                         self.set_attr_from_xmp_tag('gps_xy_stddev', xtags, [
-                            '@Camera:GPSXYAccuracy',
+                            'Camera:GPSXYAccuracy',
                             'GPSXYAccuracy'
                         ], float)
                         self.set_attr_from_xmp_tag('gps_z_stddev', xtags, [
-                            '@Camera:GPSZAccuracy',
+                            'Camera:GPSZAccuracy',
                             'GPSZAccuracy'
                         ], float)
                     
                     # DJI Speed tags
-                    if '@drone-dji:FlightXSpeed' in xtags and \
-                       '@drone-dji:FlightYSpeed' in xtags and \
-                       '@drone-dji:FlightZSpeed' in xtags:
+                    if 'drone-dji:FlightXSpeed' in xtags and \
+                       'drone-dji:FlightYSpeed' in xtags and \
+                       'drone-dji:FlightZSpeed' in xtags:
                         self.set_attr_from_xmp_tag('speed_x', xtags, [
-                            '@drone-dji:FlightXSpeed'
+                            'drone-dji:FlightXSpeed'
                         ], float)
                         self.set_attr_from_xmp_tag('speed_y', xtags, [
-                            '@drone-dji:FlightYSpeed',
+                            'drone-dji:FlightYSpeed',
                         ], float)
                         self.set_attr_from_xmp_tag('speed_z', xtags, [
-                            '@drone-dji:FlightZSpeed',
+                            'drone-dji:FlightZSpeed',
                         ], float)
 
                     # DJI MS
@@ -518,24 +533,18 @@ class ODM_Photo:
                         self.set_attr_from_xmp_tag('black_level', xtags, [
                             'Camera:BlackCurrent'
                         ], str)
-                    if '@drone-dji:ExposureTime' in xtags:
+                    if 'drone-dji:ExposureTime' in xtags:
                         self.set_attr_from_xmp_tag('exposure_time', xtags, [
-                            '@drone-dji:ExposureTime'
+                            'drone-dji:ExposureTime'
                         ], float)
                         self.exposure_time /= 1e6 # is in microseconds
-                    
-                    # Account for over-estimation
-                    if self.gps_xy_stddev is not None:
-                        self.gps_xy_stddev *= 2.0
-                    if self.gps_z_stddev is not None:
-                        self.gps_z_stddev *= 2.0
 
                     if 'DLS:Yaw' in xtags:
                         self.set_attr_from_xmp_tag('dls_yaw', xtags, ['DLS:Yaw'], float)
                         self.set_attr_from_xmp_tag('dls_pitch', xtags, ['DLS:Pitch'], float)
                         self.set_attr_from_xmp_tag('dls_roll', xtags, ['DLS:Roll'], float)
                 
-                    camera_projection = self.get_xmp_tag(xtags, ['@Camera:ModelType', 'Camera:ModelType'])
+                    camera_projection = self.get_xmp_tag(xtags, ['Camera:ModelType'])
                     if camera_projection is not None:
                         camera_projection = camera_projection.lower()
 
@@ -548,23 +557,9 @@ class ODM_Photo:
                             self.camera_projection = camera_projection
 
                     # OPK
-                    self.set_attr_from_xmp_tag('yaw', xtags, ['@drone-dji:FlightYawDegree', '@Camera:Yaw', 'Camera:Yaw'], float)
-                    self.set_attr_from_xmp_tag('pitch', xtags, ['@drone-dji:GimbalPitchDegree', '@Camera:Pitch', 'Camera:Pitch'], float)
-                    self.set_attr_from_xmp_tag('roll', xtags, ['@drone-dji:GimbalRollDegree', '@Camera:Roll', 'Camera:Roll'], float)
-
-                    # Normalize YPR conventions (assuming nadir camera)
-                    # Yaw: 0 --> top of image points north
-                    # Yaw: 90 --> top of image points east
-                    # Yaw: 270 --> top of image points west
-                    # Pitch: 0 --> nadir camera
-                    # Pitch: 90 --> camera is looking forward
-                    # Roll: 0 (assuming gimbal)
-                    if self.has_ypr():
-                        if self.camera_make.lower() in ['dji', 'hasselblad']:
-                            self.pitch = 90 + self.pitch
-                    
-                        if self.camera_make.lower() == 'sensefly':
-                            self.roll *= -1
+                    self.set_attr_from_xmp_tag('yaw', xtags, ['drone-dji:FlightYawDegree', 'Camera:Yaw'], float)
+                    self.set_attr_from_xmp_tag('pitch', xtags, ['drone-dji:GimbalPitchDegree', 'Camera:Pitch'], float)
+                    self.set_attr_from_xmp_tag('roll', xtags, ['drone-dji:GimbalRollDegree', 'Camera:Roll'], float)
 
                 except Exception as e:
                     log.WARNING("Cannot read XMP tags for %s: %s" % (self.filename, str(e)))
@@ -576,6 +571,26 @@ class ODM_Photo:
                 # self.set_attr_from_xmp_tag('bandwidth', xtags, [
                 #     'Camera:WavelengthFWHM'
                 # ], float)
+
+            # Account for over-estimation
+            if self.gps_xy_stddev is not None:
+                self.gps_xy_stddev *= 2.0
+            if self.gps_z_stddev is not None:
+                self.gps_z_stddev *= 2.0
+
+            # Normalize YPR conventions (assuming nadir camera)
+            # Yaw: 0 --> top of image points north
+            # Yaw: 90 --> top of image points east
+            # Yaw: 270 --> top of image points west
+            # Pitch: 0 --> nadir camera
+            # Pitch: 90 --> camera is looking forward
+            # Roll: 0 (assuming gimbal)
+            if self.has_ypr():
+                if self.camera_make.lower() in ['dji', 'hasselblad']:
+                    self.pitch = 90 + self.pitch
+
+                if self.camera_make.lower() == 'sensefly':
+                    self.roll *= -1
         
         # Special case band handling for AeroVironment Quantix images
         # for some reason, they don't store band information in EXIFs
@@ -595,7 +610,7 @@ class ODM_Photo:
         # Sanitize band name since we use it in folder paths
         self.band_name = re.sub('[^A-Za-z0-9]+', '', self.band_name)
 
-        self.compute_focal(tags, xtags)
+        self.compute_focal(tags, focal_xtags)
         self.compute_opk()
 
     def compute_focal(self, tags, xtags):
@@ -630,8 +645,8 @@ class ODM_Photo:
             focal_35 = self.float_value(tags["EXIF FocalLengthIn35mmFilm"])
         if "EXIF FocalLength" in tags:
             focal = self.float_value(tags["EXIF FocalLength"])
-        if focal is None and "@aux:Lens" in xtags:
-            lens = self.get_xmp_tag(xtags, ["@aux:Lens"])
+        if focal is None and "aux:Lens" in xtags:
+            lens = self.get_xmp_tag(xtags, ["aux:Lens"])
             matches = re.search(r'([\d\.]+)mm', str(lens))
             if matches:
                 focal = float(matches.group(1))

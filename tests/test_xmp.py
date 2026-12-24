@@ -1,9 +1,13 @@
 import io
 import os
+import struct
 import tempfile
 import unittest
 
-from modules.photo import ODM_Photo, XMP_PREFIX_SIZE, find_xmp_packet
+import piexif
+from PIL import Image
+
+from modules.photo import ODM_Photo, XMP_PREFIX_SIZE, find_xmp_packet, normalize_xmp_tags
 
 START = b'<x:xmpmeta'
 END = b'</x:xmpmeta>'
@@ -159,6 +163,370 @@ class TestGetXmp(unittest.TestCase):
 
     def test_no_packet_returns_empty_list(self):
         self.assertEqual(ODM_Photo.get_xmp(Stub(), io.BytesIO(b'a' * 100)), [])
+
+
+XMP_NAMESPACES = (
+    'xmlns:drone-dji="http://www.dji.com/drone-dji/1.0/" '
+    'xmlns:Camera="http://pix4d.com/camera/1.0/" '
+    'xmlns:tiff="http://ns.adobe.com/tiff/1.0/" '
+    'xmlns:aux="http://ns.adobe.com/exif/1.0/aux/"'
+)
+
+PHOTO_FIELDS = (
+    'camera_make', 'camera_model', 'latitude', 'longitude', 'altitude',
+    'relative_altitude', 'band_name', 'band_index', 'vignetting_center',
+    'vignetting_polynomial', 'horizontal_irradiance',
+    'irradiance_scale_to_si', 'sun_sensor', 'spectral_irradiance',
+    'capture_uuid', 'gain', 'gain_adjustment', 'black_level',
+    'exposure_time', 'gps_xy_stddev', 'gps_z_stddev', 'speed_x', 'speed_y',
+    'speed_z', 'camera_projection', 'yaw', 'pitch', 'roll', 'omega', 'phi',
+    'kappa', 'focal_ratio',
+)
+
+
+def build_xmp_packet(*descriptions):
+    """Build an XMP packet from (attrs, elements) description pairs."""
+    parts = [
+        '<x:xmpmeta xmlns:x="adobe:ns:meta/">',
+        '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">',
+    ]
+    for attrs, elements in descriptions:
+        attr_str = ''.join(f' {k}="{v}"' for k, v in attrs.items())
+        elem_str = ''.join(f'<{k}>{v}</{k}>' for k, v in elements.items())
+        parts.append(
+            f'<rdf:Description rdf:about="" {XMP_NAMESPACES}{attr_str}>'
+            f'{elem_str}'
+            f'</rdf:Description>'
+        )
+    parts.append('</rdf:RDF></x:xmpmeta>')
+    return ''.join(parts)
+
+
+def make_jpeg_bytes(xmp_xml, exif_dict=None):
+    buf = io.BytesIO()
+    save_kwargs = {'format': 'JPEG'}
+    if exif_dict is not None:
+        save_kwargs['exif'] = piexif.dump(exif_dict)
+    Image.new('RGB', (16, 16)).save(buf, **save_kwargs)
+    jpeg = buf.getvalue()
+    payload = b'http://ns.adobe.com/xap/1.0/\x00' + xmp_xml.encode('utf-8')
+    segment = b'\xff\xe1' + struct.pack('>H', len(payload) + 2) + payload
+    return jpeg[:2] + segment + jpeg[2:]
+
+
+def load_photo(tmpdir, name, xmp_xml, exif_dict=None):
+    path = os.path.join(tmpdir, name)
+    with open(path, 'wb') as f:
+        f.write(make_jpeg_bytes(xmp_xml, exif_dict))
+    return ODM_Photo(path)
+
+
+def snapshot(photo):
+    return {field: getattr(photo, field) for field in PHOTO_FIELDS}
+
+
+def make_exif(make, model, gps=None):
+    exif = {
+        '0th': {
+            piexif.ImageIFD.Make: make.encode('ascii'),
+            piexif.ImageIFD.Model: model.encode('ascii'),
+        }
+    }
+    if gps is not None:
+        exif['GPS'] = gps
+    return exif
+
+
+class TestXmpNormalization(unittest.TestCase):
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmpdir.cleanup)
+
+    def test_single_block_attribute_baseline(self):
+        xmp = build_xmp_packet((
+            {
+                'drone-dji:Latitude': '44.0',
+                'drone-dji:Longitude': '-121.0',
+                'drone-dji:AbsoluteAltitude': '500.0',
+                'drone-dji:RelativeAltitude': '50.0',
+                'drone-dji:FlightYawDegree': '12.5',
+                'drone-dji:GimbalPitchDegree': '-90.0',
+                'drone-dji:GimbalRollDegree': '0.0',
+                'drone-dji:RtkFlag': '50',
+                'drone-dji:RtkStdLon': '0.01',
+                'drone-dji:RtkStdLat': '0.02',
+                'drone-dji:RtkStdHgt': '0.03',
+                'drone-dji:FlightXSpeed': '1.0',
+                'drone-dji:FlightYSpeed': '2.0',
+                'drone-dji:FlightZSpeed': '0.5',
+                'drone-dji:ExposureTime': '2000',
+                'drone-dji:CaptureUUID': 'dji-uuid',
+                'drone-dji:SensorGain': '1.5',
+                'drone-dji:SensorGainAdjustment': '1.1',
+            },
+            {},
+        ))
+        photo = load_photo(self.tmpdir.name, 'baseline.jpg', xmp, make_exif('DJI', 'FC6310'))
+        self.assertEqual(photo.latitude, 44.0)
+        self.assertEqual(photo.longitude, -121.0)
+        self.assertEqual(photo.altitude, 500.0)
+        self.assertEqual(photo.relative_altitude, 50.0)
+        self.assertEqual(photo.yaw, 12.5)
+        self.assertEqual(photo.pitch, 0.0)
+        self.assertEqual(photo.roll, 0.0)
+        self.assertAlmostEqual(photo.gps_xy_stddev, 0.04)
+        self.assertAlmostEqual(photo.gps_z_stddev, 0.06)
+        self.assertEqual((photo.speed_x, photo.speed_y, photo.speed_z), (1.0, 2.0, 0.5))
+        self.assertAlmostEqual(photo.exposure_time, 0.002)
+        self.assertEqual(photo.capture_uuid, 'dji-uuid')
+        self.assertEqual(photo.gain, 1.5)
+        self.assertEqual(photo.gain_adjustment, 1.1)
+
+    def test_normalize_xmp_tags(self):
+        cases = [
+            ('attributes only', {'@Camera:BandName': 'Green'}, {'Camera:BandName': 'Green'}),
+            ('elements only', {'Camera:BandName': 'Green'}, {'Camera:BandName': 'Green'}),
+            ('element wins over attribute', {'@Camera:BandName': 'Attr', 'Camera:BandName': 'Elem'}, {'Camera:BandName': 'Elem'}),
+            ('element wins regardless of order', {'Camera:BandName': 'Elem', '@Camera:BandName': 'Attr'}, {'Camera:BandName': 'Elem'}),
+            ('none element falls back to attribute', {'@Camera:BandName': 'Attr', 'Camera:BandName': None}, {'Camera:BandName': 'Attr'}),
+            ('none element before attribute falls back', {'Camera:BandName': None, '@Camera:BandName': 'Attr'}, {'Camera:BandName': 'Attr'}),
+        ]
+        for label, raw, expected in cases:
+            with self.subTest(label=label):
+                self.assertEqual(normalize_xmp_tags(raw), expected)
+
+    def test_three_blocks_match_one_block_dji(self):
+        tags = {
+            'drone-dji:Latitude': '44.0',
+            'drone-dji:Longitude': '-121.0',
+            'drone-dji:AbsoluteAltitude': '500.0',
+            'drone-dji:RelativeAltitude': '50.0',
+            'drone-dji:FlightYawDegree': '15.0',
+            'drone-dji:GimbalPitchDegree': '-90.0',
+            'drone-dji:GimbalRollDegree': '0.0',
+            'drone-dji:RtkFlag': '50',
+            'drone-dji:RtkStdLon': '0.01',
+            'drone-dji:RtkStdLat': '0.02',
+            'drone-dji:RtkStdHgt': '0.03',
+            'aux:Lens': '8.8mm',
+        }
+        exif = make_exif('DJI', 'FC6310')
+        exif['Exif'] = {
+            piexif.ExifIFD.FocalPlaneResolutionUnit: 4,  # mm
+            piexif.ExifIFD.FocalPlaneXResolution: (2, 1),
+        }
+        one = load_photo(
+            self.tmpdir.name,
+            'dji1.jpg',
+            build_xmp_packet((tags, {})),
+            exif,
+        )
+        three = load_photo(
+            self.tmpdir.name,
+            'dji3.jpg',
+            build_xmp_packet(
+                (tags, {}),
+                ({'Camera:BandName': 'RGB'}, {}),
+                ({'drone-dji:RelativeAltitude': '50.0'}, {}),
+            ),
+            exif,
+        )
+        self.assertEqual(snapshot(three), snapshot(one))
+        self.assertAlmostEqual(three.focal_ratio, 8.8 / 8.0)
+        self.assertEqual(three.pitch, 0.0)
+        self.assertAlmostEqual(three.gps_xy_stddev, 0.04)
+        self.assertAlmostEqual(three.gps_z_stddev, 0.06)
+
+    def test_three_blocks_match_one_block_sensefly(self):
+        tags = {
+            'Camera:GPSXYAccuracy': '0.05',
+            'Camera:GPSZAccuracy': '0.10',
+            'Camera:ModelType': 'perspective',
+            'Camera:Yaw': '10.0',
+            'Camera:Pitch': '0.0',
+            'Camera:Roll': '5.0',
+        }
+        exif = make_exif('senseFly', 'Soda', gps={
+            piexif.GPSIFD.GPSLatitudeRef: b'N',
+            piexif.GPSIFD.GPSLatitude: ((44, 1), (0, 1), (0, 1)),
+            piexif.GPSIFD.GPSLongitudeRef: b'W',
+            piexif.GPSIFD.GPSLongitude: ((121, 1), (0, 1), (0, 1)),
+        })
+        one = load_photo(
+            self.tmpdir.name,
+            'sf1.jpg',
+            build_xmp_packet((tags, {})),
+            exif,
+        )
+        three = load_photo(
+            self.tmpdir.name,
+            'sf3.jpg',
+            build_xmp_packet(
+                (tags, {}),
+                ({'Camera:BandName': 'RGB'}, {}),
+                ({'Camera:ModelType': 'perspective'}, {}),
+            ),
+            exif,
+        )
+        two = load_photo(
+            self.tmpdir.name,
+            'sf2.jpg',
+            build_xmp_packet(
+                (tags, {}),
+                ({'Camera:BandName': 'RGB'}, {}),
+            ),
+            exif,
+        )
+        self.assertEqual(snapshot(two), snapshot(one))
+        self.assertEqual(snapshot(three), snapshot(one))
+        self.assertEqual(two.roll, -5.0)
+        self.assertEqual(three.roll, -5.0)
+        self.assertAlmostEqual(three.gps_xy_stddev, 0.10)
+        self.assertAlmostEqual(three.gps_z_stddev, 0.20)
+
+    def test_make_in_later_block_applies_dji_pitch_offset(self):
+        one = load_photo(
+            self.tmpdir.name,
+            'make1.jpg',
+            build_xmp_packet(({
+                'tiff:Make': 'DJI',
+                'tiff:Model': 'FC6310',
+                'drone-dji:FlightYawDegree': '0.0',
+                'drone-dji:GimbalPitchDegree': '-90.0',
+                'drone-dji:GimbalRollDegree': '0.0',
+            }, {})),
+        )
+        three = load_photo(
+            self.tmpdir.name,
+            'make3.jpg',
+            build_xmp_packet(
+                ({
+                    'drone-dji:FlightYawDegree': '0.0',
+                    'drone-dji:GimbalPitchDegree': '-90.0',
+                    'drone-dji:GimbalRollDegree': '0.0',
+                }, {}),
+                ({'tiff:Make': 'DJI', 'tiff:Model': 'FC6310'}, {}),
+                ({'Camera:BandName': 'RGB'}, {}),
+            ),
+        )
+        self.assertEqual(snapshot(three), snapshot(one))
+        self.assertEqual(three.pitch, 0.0)
+
+    def test_elements_match_attributes_for_dji_tags(self):
+        dji_tags = {
+            'drone-dji:CaptureUUID': 'cap-dji-1',
+            'drone-dji:SensorGain': '2.5',
+            'drone-dji:SensorGainAdjustment': '1.2',
+            'drone-dji:Longitude': '-121.315',
+            'drone-dji:Latitude': '44.058',
+            'drone-dji:AbsoluteAltitude': '2019.845',
+            'drone-dji:RelativeAltitude': '60.5',
+            'drone-dji:RtkFlag': '50',
+            'drone-dji:RtkStdLon': '0.015',
+            'drone-dji:RtkStdLat': '0.025',
+            'drone-dji:RtkStdHgt': '0.035',
+            'drone-dji:FlightXSpeed': '1.5',
+            'drone-dji:FlightYSpeed': '-0.5',
+            'drone-dji:FlightZSpeed': '0.25',
+            'drone-dji:ExposureTime': '1500',
+            'drone-dji:FlightYawDegree': '105.0',
+            'drone-dji:GimbalPitchDegree': '-80.0',
+            'drone-dji:GimbalRollDegree': '1.0',
+            'tiff:Make': 'DJI',
+            'tiff:Model': 'M3M',
+            'aux:Lens': '12.3mm',
+        }
+        exif = make_exif('DJI', 'M3M')
+        # 16 px wide at 2 px/mm gives sensor_width = 8 mm, so focal_ratio = lens_mm / 8
+        exif['Exif'] = {
+            piexif.ExifIFD.FocalPlaneResolutionUnit: 4,  # mm
+            piexif.ExifIFD.FocalPlaneXResolution: (2, 1),
+        }
+        attr_photo = load_photo(self.tmpdir.name, 'dji_attr.jpg', build_xmp_packet((dji_tags, {})), exif)
+        elem_photo = load_photo(self.tmpdir.name, 'dji_elem.jpg', build_xmp_packet(({}, dji_tags)), exif)
+        self.assertEqual(snapshot(elem_photo), snapshot(attr_photo))
+        self.assertAlmostEqual(elem_photo.focal_ratio, 12.3 / 8.0)
+        self.assertEqual(elem_photo.capture_uuid, 'cap-dji-1')
+        self.assertEqual(elem_photo.gain, 2.5)
+        self.assertEqual(elem_photo.gain_adjustment, 1.2)
+        self.assertEqual(elem_photo.longitude, -121.315)
+        self.assertEqual(elem_photo.latitude, 44.058)
+        self.assertEqual(elem_photo.altitude, 2019.845)
+        self.assertEqual(elem_photo.relative_altitude, 60.5)
+        self.assertAlmostEqual(elem_photo.gps_xy_stddev, 0.05)
+        self.assertAlmostEqual(elem_photo.gps_z_stddev, 0.07)
+        self.assertEqual((elem_photo.speed_x, elem_photo.speed_y, elem_photo.speed_z), (1.5, -0.5, 0.25))
+        self.assertAlmostEqual(elem_photo.exposure_time, 0.0015)
+        self.assertEqual(elem_photo.yaw, 105.0)
+        self.assertEqual(elem_photo.pitch, 10.0)
+        self.assertEqual(elem_photo.roll, 1.0)
+        self.assertEqual(elem_photo.camera_make, 'DJI')
+        self.assertEqual(elem_photo.camera_model, 'M3M')
+
+    def test_elements_match_attributes_for_camera_tags(self):
+        camera_tags = {
+            'Camera:BandName': 'Green',
+            'Camera:RigCameraIndex': '2',
+            'Camera:VignettingCenter': '640 512',
+            'Camera:VignettingPolynomial': '0.1 0.2 0.3',
+            'Camera:HorizontalIrradiance': '1.25',
+            'Camera:IrradianceScaleToSIUnits': '0.01',
+            'Camera:SunSensor': '1200.0',
+            'Camera:SpectralIrradiance': '0.85',
+            'Camera:ImageUniqueID': 'cam-img-1',
+            'Camera:GPSXYAccuracy': '0.02',
+            'Camera:GPSZAccuracy': '0.04',
+            'Camera:BlackCurrent': '100',
+            'Camera:ModelType': 'fisheye',
+            'Camera:Yaw': '30.0',
+            'Camera:Pitch': '-5.0',
+            'Camera:Roll': '2.0',
+        }
+        attr_photo = load_photo(self.tmpdir.name, 'cam_attr.jpg', build_xmp_packet((camera_tags, {})))
+        elem_photo = load_photo(self.tmpdir.name, 'cam_elem.jpg', build_xmp_packet(({}, camera_tags)))
+        self.assertEqual(snapshot(elem_photo), snapshot(attr_photo))
+        self.assertEqual(elem_photo.band_name, 'Green')
+        self.assertEqual(elem_photo.band_index, '2')
+        self.assertEqual(elem_photo.vignetting_center, '640 512')
+        self.assertEqual(elem_photo.vignetting_polynomial, '0.1 0.2 0.3')
+        self.assertEqual(elem_photo.horizontal_irradiance, 1.25)
+        self.assertEqual(elem_photo.irradiance_scale_to_si, 0.01)
+        self.assertEqual(elem_photo.sun_sensor, 1200.0)
+        self.assertEqual(elem_photo.spectral_irradiance, 0.85)
+        self.assertEqual(elem_photo.capture_uuid, 'cam-img-1')
+        self.assertAlmostEqual(elem_photo.gps_xy_stddev, 0.04)
+        self.assertAlmostEqual(elem_photo.gps_z_stddev, 0.08)
+        self.assertEqual(elem_photo.black_level, '100')
+        self.assertEqual(elem_photo.camera_projection, 'fisheye_opencv')
+        self.assertEqual((elem_photo.yaw, elem_photo.pitch, elem_photo.roll), (30.0, -5.0, 2.0))
+
+    def test_elements_match_attributes_for_fallback_camera_tags(self):
+        fallback_tags = {
+            'Camera:Irradiance': '0.42',
+            'Camera:CaptureUUID': 'cam-cap-1',
+        }
+        attr_photo = load_photo(self.tmpdir.name, 'fb_attr.jpg', build_xmp_packet((fallback_tags, {})))
+        elem_photo = load_photo(self.tmpdir.name, 'fb_elem.jpg', build_xmp_packet(({}, fallback_tags)))
+        self.assertEqual(snapshot(elem_photo), snapshot(attr_photo))
+        self.assertEqual(elem_photo.spectral_irradiance, 0.42)
+        self.assertEqual(elem_photo.capture_uuid, 'cam-cap-1')
+
+    def test_exif_gps_keeps_priority_over_dji_xmp_gps_tags(self):
+        exif = make_exif('DJI', 'FC6310', gps={
+            piexif.GPSIFD.GPSLatitudeRef: b'N',
+            piexif.GPSIFD.GPSLatitude: ((44, 1), (0, 1), (0, 1)),
+            piexif.GPSIFD.GPSLongitudeRef: b'W',
+            piexif.GPSIFD.GPSLongitude: ((121, 1), (0, 1), (0, 1)),
+        })
+        xmp_gps = {
+            'drone-dji:GpsLatitude': '+10.0',
+            'drone-dji:GpsLongitude': '+20.0',
+        }
+        attr_photo = load_photo(self.tmpdir.name, 'gps_attr.jpg', build_xmp_packet((xmp_gps, {})), exif)
+        elem_photo = load_photo(self.tmpdir.name, 'gps_elem.jpg', build_xmp_packet(({}, xmp_gps)), exif)
+        for photo in (attr_photo, elem_photo):
+            self.assertEqual(photo.latitude, 44.0)
+            self.assertEqual(photo.longitude, -121.0)
 
 
 if __name__ == '__main__':
