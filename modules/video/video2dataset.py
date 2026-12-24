@@ -411,7 +411,7 @@ def extract_subtitles(video_file, overwrite=False):
 
     try:
         # A partial file would be taken as subtitles that the user provided
-        system.run(f'"{ffmpeg_bin}" -i "{video_file}" -map 0:s:0 -f srt "{srt_file}.tmp" -y -hide_banner -loglevel panic')
+        system.run([ffmpeg_bin, "-i", video_file, "-map", "0:s:0", "-f", "srt", srt_file + ".tmp", "-y", "-hide_banner", "-loglevel", "panic"])
         os.replace(srt_file + ".tmp", srt_file)
     except:
         log.INFO(f"No subtitles found in {os.path.basename(video_file)}")

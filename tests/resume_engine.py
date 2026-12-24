@@ -235,7 +235,7 @@ class Fakes:
             setattr(odm_app, name, stage)
 
     def run(self, cmd, **kwargs):
-        args = shlex.split(cmd)
+        args = shlex.split(cmd) if isinstance(cmd, str) else [str(arg) for arg in cmd]
         if args[0] == RUN_PY:
             # The engine on a submodel: a child in the same process group
             pid = os.fork()

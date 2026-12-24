@@ -40,6 +40,10 @@ deletes it.
 - **Disk space.** `--optimize-disk-space` deletes the inputs of a stage. This
   now happens after the stage is recorded as finished, because the stage
   cannot run again without them.
+- **Copies.** The folder of `--copy-to` lies outside the project. Its copies
+  stay until the new results are there, and are replaced then.
+- **Values in memory.** A finished stage computes again what a later stage
+  takes from memory and not from a file, such as the automatic boundary.
 - **Lost machine.** Written files are sent to the disk before a stage or a
   step is recorded as finished.
 - **Options.** The next start compares its options with those in the journal.
