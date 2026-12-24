@@ -37,6 +37,12 @@ def generate_point_cloud_stats(input_point_cloud, pc_info_file, rerun=False):
             return json.loads(f.read())
 
 class ODMReport(types.ODM_Stage):
+    # The two info files are written here when no earlier stage did it.
+    # The files under opensfm/stats are written again by every run.
+    writes = ["odm_report",
+              "odm_georeferencing/odm_georeferenced_model.info.json",
+              "odm_filterpoints/point_cloud.info.json"]
+
     def process(self, args, outputs):
         tree = outputs['tree']
         reconstruction = outputs['reconstruction']

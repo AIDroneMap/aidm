@@ -10,20 +10,17 @@ from modules import gsd
 from modules.boundary import boundary_offset, compute_boundary_from_shots
 
 class ODMFilterPoints(types.ODM_Stage):
+    writes = ["odm_filterpoints"]
+
     def process(self, args, outputs):
         tree = outputs['tree']
         reconstruction = outputs['reconstruction']
 
         if not os.path.exists(tree.odm_filterpoints): system.mkdir_p(tree.odm_filterpoints)
 
-        inputPointCloud = ""
-        
         # check if reconstruction was done before
         if not io.file_exists(tree.filtered_point_cloud) or self.rerun():
-            if args.fast_orthophoto:
-                inputPointCloud = os.path.join(tree.opensfm, 'reconstruction.ply')
-            else:
-                inputPointCloud = tree.openmvs_model
+            inputPointCloud = self.input_point_cloud(args, tree)
 
             # Check if we need to compute boundary
             if args.auto_boundary:
@@ -65,7 +62,14 @@ class ODMFilterPoints(types.ODM_Stage):
         else:
             log.WARNING('Found a valid point cloud file in: %s' %
                             tree.filtered_point_cloud)
-        
-        if args.optimize_disk_space and inputPointCloud:
-            if os.path.isfile(inputPointCloud):
-                os.remove(inputPointCloud)
+
+    def input_point_cloud(self, args, tree):
+        if args.fast_orthophoto:
+            return os.path.join(tree.opensfm, 'reconstruction.ply')
+        else:
+            return tree.openmvs_model
+
+    def free_disk_space(self, args, outputs):
+        inputPointCloud = self.input_point_cloud(args, outputs['tree'])
+        if os.path.isfile(inputPointCloud):
+            os.remove(inputPointCloud)

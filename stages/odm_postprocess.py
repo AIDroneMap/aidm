@@ -3,11 +3,22 @@ import os
 from modules import io
 from modules import log
 from modules import types
+from modules import journal
 from modules.utils import copy_paths, get_processing_results_paths
 from modules.ogctiles import build_3dtiles
 from modules.gltf import obj2glb
 
 class ODMPostProcess(types.ODM_Stage):
+    writes = ["3d_tiles",
+              "odm_texturing/odm_textured_model_geo*.glb",
+              "odm_texturing_25d/odm_textured_model_geo*.glb"]
+
+    def discard(self):
+        super().discard()
+        if self.args.copy_to:
+            for p in get_processing_results_paths():
+                journal.remove(os.path.join(self.args.copy_to, os.path.basename(p)))
+
     def process(self, args, outputs):
         tree = outputs['tree']
         reconstruction = outputs['reconstruction']

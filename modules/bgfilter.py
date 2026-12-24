@@ -6,6 +6,7 @@ import os
 import onnxruntime as ort
 from modules import log
 from modules.ai import read_image
+from modules.journal import write_atomic
 from threading import Lock
 
 mutex = Lock()
@@ -84,6 +85,7 @@ class BgFilter():
 
         fname, _ = os.path.splitext(fpath)
         mask_name = fname + '_mask.png'
-        cv2.imwrite(mask_name, mask)
+        # A partial mask would be taken as a mask that the user provided
+        write_atomic(mask_name, cv2.imencode('.png', mask)[1].tobytes())
 
         return mask_name
