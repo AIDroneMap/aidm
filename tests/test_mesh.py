@@ -103,6 +103,7 @@ class TestPoissonReconRetry(unittest.TestCase):
         self.assertIn("Child returned 139", msg)
         self.assertIn("--mesh-octree-depth 13", msg)
         self.assertIn("--skip-3dmodel", msg)
+        self.assertIn("--use-3dmesh", msg)
         self.assertNotIn("--fast-orthophoto", msg)
 
     def test_one_thread_runs_serially_once(self):

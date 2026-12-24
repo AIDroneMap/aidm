@@ -206,7 +206,8 @@ def screened_poisson_reconstruction(inPointCloud, outMesh, depth = 8, samples = 
             )
         raise system.ExitException(
             "The 3D mesh failed. %s (--mesh-octree-depth %s). "
-            "Lower --mesh-octree-depth, or skip the 3D model with --skip-3dmodel." % (detail, depth)
+            "Lower --mesh-octree-depth, or skip the 3D model with --skip-3dmodel. "
+            "Remove --use-3dmesh first if it is set." % (detail, depth)
         )
 
     # Cleanup and reduce vertex count if necessary
