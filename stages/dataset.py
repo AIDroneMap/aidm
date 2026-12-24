@@ -5,7 +5,7 @@ from modules import context
 from modules import image_files
 from modules import io
 from modules import types
-from modules.photo import PhotoCorruptedException, sanitize_band_name
+from modules.photo import PhotoCorruptedException, PhotoUnsupportedException, sanitize_band_name
 from modules import log
 from modules import system
 from modules.geo import GeoFile
@@ -206,8 +206,14 @@ class ODMLoadDatasetStage(types.ODM_Stage):
                             p.set_mask(find_mask(f, masks))
                             photos.append(p)
                             dataset_list.write(photos[-1].filename + '\n')
-                        except PhotoCorruptedException:
-                            log.WARNING("%s seems corrupted and will not be used" % os.path.basename(f))
+                        except PhotoUnsupportedException as e:
+                            log.WARNING("%s will not be used: %s" % (os.path.basename(f), str(e)))
+                        except PhotoCorruptedException as e:
+                            reason = str(e)
+                            if reason:
+                                log.WARNING("%s seems corrupted and will not be used: %s" % (os.path.basename(f), reason))
+                            else:
+                                log.WARNING("%s seems corrupted and will not be used" % os.path.basename(f))
 
                 # Check if a geo file is available
                 if tree.odm_geo_file is not None and os.path.isfile(tree.odm_geo_file):
