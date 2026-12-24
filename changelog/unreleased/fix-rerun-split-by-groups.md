@@ -1,0 +1,1 @@
+- Fixed `find_rerun_stage` in `modules/arghelpers.py` so a changed option restarts a project split by image groups from `dataset`, both when `--split-image-groups` is passed and when `image_groups.txt` exists in the project folder (#233). Evidence: `TestRerunStages.test_find_rerun_stage_for_split_and_image_groups` in `tests/test_rerun_stages.py`.
