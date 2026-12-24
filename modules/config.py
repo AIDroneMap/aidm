@@ -241,6 +241,7 @@ def config(argv=None, parser=None):
                         default='high',
                         choices=['ultra', 'high', 'medium', 'low', 'lowest'],
                         help=('Set feature extraction quality. Higher quality generates better features, but requires more memory and takes longer. '
+                            'If any image is above 42 megapixels, the engine processes all images at half the resolution of the chosen quality. '
                             'Can be one of: %(choices)s. Default: '
                             '%(default)s'))
 
@@ -456,7 +457,8 @@ def config(argv=None, parser=None):
                     action=StoreValue,
                     default='medium',
                     choices=['ultra', 'high', 'medium', 'low', 'lowest'],
-                    help=('Set point cloud quality. Higher quality generates better, denser point clouds, but requires more memory and takes longer. Each step up in quality increases processing time roughly by a factor of 4x.'
+                    help=('Set point cloud quality. Higher quality generates better, denser point clouds, but requires more memory and takes longer. Each step up in quality increases processing time roughly by a factor of 4x. '
+                        'If any image is above 42 megapixels, the engine processes all images at half the resolution of the chosen quality. '
                         'Can be one of: %(choices)s. Default: '
                         '%(default)s'))
 
