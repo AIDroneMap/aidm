@@ -68,8 +68,9 @@ COPY --from=builder /code /code
 # Copy the Python libraries installed via pip from the builder
 COPY --from=builder /usr/local /usr/local
 
-RUN apt-get update -y \
- && apt-get install -y ffmpeg libtbbmalloc2
+# A refresh that fails here is tried again by installpackages.
+RUN apt-get update -y; \
+    bash configure.sh installpackages "GPU image packages" ffmpeg libtbbmalloc2
 
 # OpenMVS is linked against libcuda.so.1, the NVIDIA driver library. The
 # NVIDIA Container Toolkit mounts it into the container when docker runs with

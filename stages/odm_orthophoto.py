@@ -15,6 +15,8 @@ from modules.multispectral import get_primary_band_name
 
 
 class ODMOrthoPhotoStage(types.ODM_Stage):
+    writes = ["odm_orthophoto", "orthophoto_tiles"]
+
     def process(self, args, outputs):
         tree = outputs['tree']
         reconstruction = outputs['reconstruction']

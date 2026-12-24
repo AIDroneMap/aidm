@@ -1,0 +1,1 @@
+- Add a rule to "Lessons from past mistakes" in `AGENTS.md` requiring a search of `scripts/golden-hashes/amd64.txt` and `scripts/golden-hashes/arm64.txt` before changing an output file, and setting the test depth to `full` when a file is listed. Evidence: both lists name `odm_dem/dsm.preview.tif.aux.xml`, removed by PR #222 and reported missing in dry run 51673833070.

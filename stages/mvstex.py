@@ -10,6 +10,8 @@ from modules.photo import find_largest_photo_dim
 from modules.objpacker import obj_pack
 
 class ODMMvsTexStage(types.ODM_Stage):
+    writes = ["odm_texturing", "odm_texturing_25d"]
+
     def process(self, args, outputs):
         tree = outputs['tree']
         reconstruction = outputs['reconstruction']
@@ -149,13 +151,14 @@ class ODMMvsTexStage(types.ODM_Stage):
             else:
                 log.WARNING('Found a valid texture file in: %s'
                                 % odm_textured_model_obj)
-        
-        if args.optimize_disk_space:
-            for r in nonloc.runs:
-                if io.file_exists(r['model']):
-                    os.remove(r['model'])
-            
-            undistorted_images_path = os.path.join(tree.opensfm, "undistorted", "images")
-            if io.dir_exists(undistorted_images_path):
-                shutil.rmtree(undistorted_images_path)
 
+    def free_disk_space(self, args, outputs):
+        tree = outputs['tree']
+
+        for model in [tree.odm_mesh, tree.odm_25dmesh]:
+            if io.file_exists(model):
+                os.remove(model)
+
+        undistorted_images_path = os.path.join(tree.opensfm, "undistorted", "images")
+        if io.dir_exists(undistorted_images_path):
+            shutil.rmtree(undistorted_images_path)

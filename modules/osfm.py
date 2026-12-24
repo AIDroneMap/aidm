@@ -6,7 +6,7 @@ import os, shutil, sys, json, argparse, copy
 import yaml
 import numpy as np
 import pyproj
-from pyproj import CRS
+from pyproj import CRS, Transformer
 from modules import io
 from modules import log
 from modules import system
@@ -14,6 +14,7 @@ from modules import context
 from modules import camera
 from modules import location
 from modules.gcp import GCPFile
+from modules.journal import remove, write_atomic
 from modules.photo import find_largest_photo_dims, find_largest_photo
 from opensfm.large import metadataset
 from opensfm.large import tools
@@ -23,13 +24,83 @@ from opensfm.types import Reconstruction
 from opensfm import report
 from modules.multispectral import get_photos_by_band
 from modules.gpu import has_gpu
-from opensfm import multiview, exif
+from opensfm import multiview, exif, pygeometry
 
+
+# What the opensfm stage writes in its folder after the reconstruction.
+# A split job puts none of these in the folder of a submodel.
+AFTER_RECONSTRUCTION = {
+    "added_shots_done.txt",
+    "camera_mappings.npz",
+    "reconstruction.backup.json",
+    "reconstruction.backup.json.tmp",
+    "reconstruction.geocoords.json",
+    "reconstruction.ply",
+    "reconstruction.topocentric.json",
+    "stats",
+    "undistorted",
+    "updated_config.txt",
+}
 
 class OSFMContext:
-    def __init__(self, opensfm_project_path):
+    def __init__(self, opensfm_project_path, journal=None):
+        """
+        :param journal RunJournal of the stage that uses this folder, to record
+            the features and the matches when they are finished
+        """
         self.opensfm_project_path = opensfm_project_path
-    
+        self.journal = journal
+
+    def finish_step(self, step):
+        if self.journal is not None:
+            self.journal.finish_step(step)
+
+    def split_input(self):
+        """
+        :return what a split job put in this folder, None if this is not a submodel
+        """
+        if not io.dir_exists(self.opensfm_project_path) or not is_submodel(self.opensfm_project_path):
+            return None
+        return sorted(set(os.listdir(self.opensfm_project_path)) - AFTER_RECONSTRUCTION)
+
+    def discard_unfinished(self, journal):
+        """
+        After a stop, delete everything in this folder that the journal does
+        not know as finished or as the input of a submodel
+        """
+        if not io.dir_exists(self.opensfm_project_path):
+            return
+
+        # The later steps replace reconstruction.json and keep the original
+        # aside. The backup is made from the georeferenced one, so it goes first.
+        topocentric = self.path("reconstruction.topocentric.json")
+        if io.file_exists(topocentric):
+            remove(self.recon_backup_file())
+            os.replace(topocentric, self.recon_file())
+        elif io.file_exists(self.recon_backup_file()):
+            os.replace(self.recon_backup_file(), self.recon_file())
+
+        entries = set(os.listdir(self.opensfm_project_path))
+        keep = set(journal.split_input or [])
+
+        # The matches point into the features, so they are worth nothing alone
+        features = journal.has_step("features")
+        matches = features and journal.has_step("matches")
+        reconstruction = journal.has_step("reconstruction")
+        if features:
+            # setup() reads config.yaml to see if the features still apply
+            keep |= {"features", "reports", "config.yaml"}
+        if matches:
+            keep.add("matches")
+        if reconstruction:
+            keep |= entries - AFTER_RECONSTRUCTION
+        journal.keep_steps(lambda s: (s == "features" and features) or
+                                     (s == "matches" and matches) or
+                                     (s == "reconstruction" and reconstruction))
+
+        for entry in entries - keep:
+            remove(self.path(entry))
+
     def run(self, command):
         osfm_bin = os.path.join(context.opensfm_path, 'bin', 'opensfm')
         system.run('"%s" %s "%s"' %
@@ -71,6 +142,9 @@ class OSFMContext:
             rs_file = self.path('rs_done.txt')
 
             if not io.file_exists(rs_file) or rerun:
+                if self.journal is not None:
+                    # The correction writes into the features
+                    self.journal.keep_steps(lambda s: s not in ("features", "matches"))
                 self.run('correct_rolling_shutter')
 
                 log.INFO("Re-running the reconstruction pipeline")
@@ -341,8 +415,8 @@ class OSFMContext:
             # write config file
             log.INFO(config)
             config_filename = self.get_config_file_path()
-            with open(config_filename, 'w') as fout:
-                fout.write("\n".join(config))
+            self.discard_other_features(feature_type)
+            write_atomic(config_filename, "\n".join(config))
             
             # Keep a reference_lla.json supplied with a remote submodel
             # (rerun deletes the OpenSfM folder before reaching this line)
@@ -353,6 +427,22 @@ class OSFMContext:
                     log.INFO("Keeping existing reference_lla.json")
         else:
             log.WARNING("%s already exists, not rerunning OpenSfM setup" % list_path)
+
+    def discard_other_features(self, feature_type):
+        """
+        Delete the features kept from a stopped run if they are of another
+        type. The type can change with the machine, for example without a GPU.
+        """
+        if self.journal is None or not self.journal.has_step("features") or \
+           "features" in (self.journal.split_input or []):
+            return
+        with open(self.get_config_file_path()) as f:
+            previous = yaml.safe_load(f)
+        if previous.get("feature_type") != feature_type:
+            log.WARNING("The feature type is now %s, computing the features again" % feature_type)
+            self.journal.keep_steps(lambda s: s not in ("features", "matches"))
+            remove(self.path("features"))
+            remove(self.path("matches"))
 
     def get_config_file_path(self):
         return os.path.join(self.opensfm_project_path, 'config.yaml')
@@ -419,6 +509,7 @@ class OSFMContext:
             self.run('detect_features')
         else:
             log.WARNING('Detect features already done: %s exists' % features_dir)
+        self.finish_step("features")
 
         self.match_features(rerun)
 
@@ -428,6 +519,7 @@ class OSFMContext:
             self.run('match_features')
         else:
             log.WARNING('Match features already done: %s exists' % matches_dir)
+        self.finish_step("matches")
 
     def align_reconstructions(self, rerun):
         alignment_file = self.path('alignment_done.txt')
@@ -450,6 +542,26 @@ class OSFMContext:
 
     def path(self, *paths):
         return os.path.join(self.opensfm_project_path, *paths)
+
+    def discard_reconstruction(self, with_features=False):
+        """
+        Delete what a stopped reconstruction of this submodel left behind
+        :param with_features True if the submodel has features of its own,
+            not those of the job
+        """
+        names = ["tracks.csv", "reconstruction.json", "rs_done.txt"]
+        if with_features:
+            names += ["features", "matches"]
+        for name in names:
+            remove(self.path(name))
+        remove(self.path("..", "cameras.json"))
+
+    def discard_alignment(self):
+        """Give this submodel back the reconstruction it had before the alignment"""
+        remove(self.path("reconstruction.aligned.json"))
+        unaligned = self.path("reconstruction.unaligned.json")
+        if io.file_exists(unaligned):
+            os.replace(unaligned, self.recon_file())
 
     def extract_cameras(self, output, rerun=False):
         if not os.path.exists(output) or rerun:
@@ -489,11 +601,9 @@ class OSFMContext:
             log.INFO("Restored reconstruction.json")
 
     def backup_reconstruction(self):
-        if os.path.exists(self.recon_backup_file()):
-            os.remove(self.recon_backup_file())
-            
         log.INFO("Backing up reconstruction")
-        shutil.copyfile(self.recon_file(), self.recon_backup_file())
+        with open(self.recon_file(), 'rb') as f:
+            write_atomic(self.recon_backup_file(), f.read())
 
     def recon_backup_file(self):
         return self.path("reconstruction.backup.json")
@@ -523,6 +633,23 @@ class OSFMContext:
             f.write(json.dumps(reconstruction))
 
 
+    def panorama_view_width(self, max_size):
+        """
+        Width in pixels of the flat views that a panorama is cut into.
+        A view covers 90 of the 360 degrees, so a quarter of the panorama
+        width keeps its resolution. OpenSfM takes one width for all
+        panoramas: the widest one decides.
+        :param max_size largest side allowed for an undistorted image
+        :return width, or None if no camera of the project is a panorama
+        """
+        cameras = DataSet(self.opensfm_project_path).load_camera_models().values()
+        widths = [c.width for c in cameras if pygeometry.Camera.is_panorama(c.projection_type)]
+
+        if not widths:
+            return None
+
+        return min(max(widths) // 4, max_size)
+
     def update_config(self, cfg_dict):
         cfg_file = self.get_config_file_path()
         log.INFO("Updating %s" % cfg_file)
@@ -533,8 +660,7 @@ class OSFMContext:
                 for k, v in cfg_dict.items():
                     cfg[k] = v
                     log.INFO("%s: %s" % (k, v))
-                with open(cfg_file, 'w') as fout:
-                    fout.write(yaml.dump(cfg, default_flow_style=False))
+                write_atomic(cfg_file, yaml.dump(cfg, default_flow_style=False))
             except Exception as e:
                 log.WARNING("Cannot update configuration file %s: %s" % (cfg_file, str(e)))
         else:
@@ -581,6 +707,49 @@ class OSFMContext:
             }, indent=4))
         
         log.INFO("Wrote reference_lla.json")
+
+    def export_geocoords(self, proj4, offset):
+        """
+        Write reconstruction.geocoords.json, the reconstruction moved from the
+        local frame of reference_lla.json to map coordinates minus the offset.
+
+        A map projection scales horizontal distances and leaves heights alone,
+        which no camera pose can hold. So each camera gets its exact easting and
+        northing, a true rotation, and a height above the ground it sees that
+        follows the map scale. The rays then meet the ground at its map position.
+        The ground level comes from the sparse points of tracks.csv that the
+        camera sees. Each sparse point takes its exact map position.
+        :param proj4 (str) map projection
+        :param offset ((float, float)) easting and northing to subtract
+        """
+        data = DataSet(self.opensfm_project_path)
+        reference = data.load_reference()
+        tracks_manager = data.load_tracks_manager()
+        project = Transformer.from_crs(CRS.from_epsg(4979), CRS.from_proj4(proj4), always_xy=True).transform
+
+        def to_map(xyz):
+            lat, lon, alt = reference.to_lla(*np.transpose(xyz))
+            return np.column_stack(project(lon, lat, alt)) - [offset[0], offset[1], 0]
+
+        reconstructions = data.load_reconstruction()
+        for r in reconstructions:
+            points = list(r.points.values())
+            positions = to_map([p.coordinates for p in points])
+            heights = positions[:, 2]
+            height_of = dict(zip((p.id for p in points), heights))
+
+            for instance in r.rig_instances.values():
+                seen = [height_of[track_id] for shot_id in instance.keys()
+                        for track_id in tracks_manager.get_shot_observations(shot_id)
+                        if track_id in height_of]
+                # A merged partial reconstruction can hold a camera without points
+                ground = np.median(seen if seen else heights)
+                instance.pose = pose_to_map(instance.pose, ground, to_map)
+
+            for p, position in zip(points, positions):
+                p.coordinates = list(position)
+
+        data.save_reconstruction(reconstructions, "reconstruction.geocoords.json")
 
     def ground_control_points(self, proj4):
         """
@@ -630,6 +799,35 @@ class OSFMContext:
 
     def name(self):
         return os.path.basename(os.path.abspath(self.path("..")))
+
+def pose_to_map(pose, ground, to_map):
+    """
+    Move a camera pose to map coordinates.
+    :param pose (pygeometry.Pose) pose in the local frame
+    :param ground (float) map height of the ground that the camera sees
+    :param to_map (function) converts an array of local positions, one per row, to map coordinates
+    :return (pygeometry.Pose) pose in map coordinates
+    """
+    origin = pose.get_origin()
+    x, y, z = to_map([origin])[0]
+
+    # Local derivative of the projection, at ground level below the camera
+    below = origin - [0, 0, z - ground]
+    steps = to_map(below + np.vstack([np.zeros(3), np.eye(3)]))
+    jacobian = (steps[1:] - steps[0]).T
+
+    # Its rotation, without the map scale
+    u, _, vt = np.linalg.svd(jacobian)
+    rotation = np.dot(u, vt)
+
+    east, north, up = np.linalg.norm(jacobian, axis=1)
+    scale = np.sqrt(east * north) / up
+
+    # Rotation first: the translation of a pose is computed with its rotation
+    result = pygeometry.Pose()
+    result.set_rotation_matrix(np.dot(pose.get_rotation_matrix(), rotation.T))
+    result.set_origin(np.array([x, y, ground + scale * (z - ground)]))
+    return result
 
 def get_submodel_argv(args, submodels_path = None, submodel_name = None):
     """

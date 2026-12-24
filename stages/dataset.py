@@ -1,10 +1,11 @@
 import os
+import re
 import json
 
 from modules import context
 from modules import io
 from modules import types
-from modules.photo import PhotoCorruptedException
+from modules.photo import PhotoCorruptedException, sanitize_band_name
 from modules import log
 from modules import system
 from modules.geo import GeoFile
@@ -40,11 +41,39 @@ def load_images_database(database_file):
             for k in photo_json:
                 setattr(p, k, photo_json[k])
             p.__class__ = types.ODM_Photo
+            if isinstance(getattr(p, 'band_name', None), str):
+                p.band_name = sanitize_band_name(p.band_name)
             result.append(p)
 
     return result
 
 class ODMLoadDatasetStage(types.ODM_Stage):
+    writes = ["images.json", "img_list.txt",
+              "odm_georeferencing/coords.txt",
+              "odm_georeferencing/gcp_list_utm.txt",
+              "odm_georeferencing/odm_georeferencing_model_geo.txt",
+              "odm_georeferencing/proj.txt",
+              ".video-frames-*",
+              "images/*_mask.png.tmp", "images/*.srt.tmp"]
+
+    def discard(self):
+        super().discard()
+
+        # frames.json is written after the last video frame. Without it, the
+        # frames in the images folder are what a stopped extraction left there.
+        images_dir = self.path("images")
+        if os.path.isdir(images_dir) and not os.path.isfile(os.path.join(images_dir, "frames.json")):
+            for f in os.listdir(images_dir):
+                name, ext = os.path.splitext(f)
+                if ext.lower() in context.supported_video_extensions:
+                    for frame in os.listdir(images_dir):
+                        if re.fullmatch(re.escape(name) + r"_\d+_\d+\.jpg", frame):
+                            os.remove(os.path.join(images_dir, frame))
+
+    def pass_over(self, args, outputs):
+        # Loads what the stage saved
+        self.process(args, outputs)
+
     def process(self, args, outputs):
         outputs['start_time'] = system.now_raw()
         tree = types.ODM_Tree(args.project_path, args.gcp, args.geo, args.align)

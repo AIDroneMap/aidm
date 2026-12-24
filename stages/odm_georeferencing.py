@@ -1,3 +1,4 @@
+import glob
 import os
 import shutil
 import struct
@@ -25,6 +26,21 @@ from modules.align import compute_alignment_matrix, transform_point_cloud, trans
 from modules.utils import np_to_json
 
 class ODMGeoreferencingStage(types.ODM_Stage):
+    # The other files of odm_georeferencing belong to the dataset stage
+    writes = ["odm_georeferencing/odm_georeferenced_model*",
+              "odm_georeferencing/ground_control_points.*",
+              "odm_georeferencing/alignment_matrix.json",
+              "odm_georeferencing/pc_classify_done.txt",
+              "opensfm/stats/codem",
+              "entwine_pointcloud", "entwine_pointcloud-tmp"]
+
+    def discard(self):
+        # The alignment moves the textured models, so give back the originals
+        for unaligned_obj in glob.glob(os.path.join(glob.escape(self.args.project_path), "odm_texturing*", "**",
+                                                    "odm_textured_model_geo_unaligned.obj"), recursive=True):
+            os.replace(unaligned_obj, unaligned_obj.replace("_unaligned.obj", ".obj"))
+        super().discard()
+
     def process(self, args, outputs):
         tree = outputs['tree']
         reconstruction = outputs['reconstruction']
@@ -281,8 +297,7 @@ class ODMGeoreferencingStage(types.ODM_Stage):
             log.WARNING('Found a valid georeferenced model in: %s'
                             % tree.odm_georeferencing_model_laz)
 
-        if args.optimize_disk_space and io.file_exists(tree.odm_georeferencing_model_laz) and io.file_exists(tree.filtered_point_cloud):
+    def free_disk_space(self, args, outputs):
+        tree = outputs['tree']
+        if io.file_exists(tree.odm_georeferencing_model_laz) and io.file_exists(tree.filtered_point_cloud):
             os.remove(tree.filtered_point_cloud)
-
-
-
