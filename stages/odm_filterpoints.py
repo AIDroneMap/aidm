@@ -9,6 +9,9 @@ from modules import types
 from modules import gsd
 from modules.boundary import boundary_offset, compute_boundary_from_shots
 
+OUTLIER_DISTANCE_HEIGHT_FACTOR = 10.0
+OUTLIER_DISTANCE_MIN_METERS = 200.0
+
 class ODMFilterPoints(types.ODM_Stage):
     writes = ["odm_filterpoints"]
 
@@ -24,10 +27,25 @@ class ODMFilterPoints(types.ODM_Stage):
 
             self.compute_boundary(args, outputs)
 
+            filter_boundary = boundary_offset(outputs.get('boundary'), reconstruction.get_proj_offset())
+            limit_distance = None
+            if filter_boundary is None and reconstruction.is_georeferenced():
+                flight_height = gsd.opensfm_reconstruction_flight_height(tree.opensfm_reconstruction)
+                if flight_height is not None:
+                    limit_distance = max(OUTLIER_DISTANCE_MIN_METERS, OUTLIER_DISTANCE_HEIGHT_FACTOR * flight_height)
+                    filter_boundary = compute_boundary_from_shots(tree.opensfm_reconstruction, limit_distance)
+                    if filter_boundary is not None:
+                        log.INFO(
+                            "Leaving out points more than %.0f m from the camera area. "
+                            "Use --boundary to set the area by hand." % limit_distance
+                        )
+                    else:
+                        limit_distance = None
+
             point_cloud.filter(inputPointCloud, tree.filtered_point_cloud, tree.filtered_point_cloud_stats,
                                 standard_deviation=args.pc_filter, 
                                 sample_radius=args.pc_sample,
-                                boundary=boundary_offset(outputs.get('boundary'), reconstruction.get_proj_offset()),
+                                boundary=filter_boundary,
                                 max_concurrency=args.max_concurrency)
             
             # Quick check
@@ -36,6 +54,8 @@ class ODMFilterPoints(types.ODM_Stage):
                 extra_msg = ''
                 if 'boundary' in outputs:
                     extra_msg = '. Also, since you used a boundary setting, make sure that the boundary polygon you specified covers the reconstruction area correctly.'
+                elif limit_distance is not None:
+                    extra_msg = '. Also, no points remained within %.0f m of the camera area. Check the camera positions or set --boundary by hand.' % limit_distance
                 raise system.ExitException("Uh oh! We ended up with an empty point cloud. This means that the reconstruction did not succeed. Have you followed best practices for data acquisition? See https://docs.webodm.org/flying-tips/%s" % extra_msg)
         else:
             log.WARNING('Found a valid point cloud file in: %s' %
