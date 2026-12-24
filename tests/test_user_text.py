@@ -93,7 +93,7 @@ print(json.dumps([tags]))
 
     def test_video_name_reaches_ffmpeg(self):
         ffmpeg = self.stand_in("ffmpeg", """
-with open(sys.argv[5], "w") as f:
+with open(sys.argv[7], "w") as f:
     f.write("subtitles")
 """)
         video = os.path.join(self.root, TEXT + ".mp4")
@@ -102,7 +102,8 @@ with open(sys.argv[5], "w") as f:
             video2dataset.extract_subtitles(video)
 
         srt = os.path.join(self.root, TEXT + ".srt")
-        self.assertEqual(self.argv(), ["-i", video, "-map", "0:s:0", srt, "-y", "-hide_banner", "-loglevel", "panic"])
+        self.assertEqual(self.argv(), ["-i", video, "-map", "0:s:0", "-f", "srt", srt + ".tmp",
+                                       "-y", "-hide_banner", "-loglevel", "panic"])
         self.assertTrue(os.path.isfile(srt))
 
     def run_toolchain(self, startup_script):

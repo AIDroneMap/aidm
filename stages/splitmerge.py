@@ -1,3 +1,4 @@
+import glob
 import os
 import shutil
 from modules import log
@@ -17,8 +18,44 @@ from modules.utils import add_raster_meta_tags
 from modules.tiles.tiler import generate_dem_tiles
 from modules.cogeo import convert_to_cogeo
 from modules import multispectral
+from modules.journal import remove
 
 class ODMSplitStage(types.ODM_Stage):
+    # Steps: features and matches of the whole job, submodels (all of them
+    # created), reconstruct/<submodel>, aligned, toolchain/<submodel>
+    has_steps = True
+
+    def discard(self):
+        octx = OSFMContext(self.path("opensfm"))
+        if not self.journal.has_step("submodels"):
+            remove(self.path("submodels"))
+            octx.discard_unfinished(self.journal)
+            return
+
+        remove(octx.path("split_done.txt"))
+        if self.options_changed:
+            # Each submodel compares the options with those of its own last run
+            self.journal.keep_steps(lambda s: not s.startswith("toolchain/"))
+
+        if not self.journal.has_step("aligned"):
+            remove(octx.path("alignment_done.txt"))
+            for sp in glob.glob(os.path.join(glob.escape(self.path("submodels")), "submodel_*", "opensfm")):
+                sp_octx = OSFMContext(sp)
+                sp_octx.discard_alignment()
+                if not self.journal.has_step("reconstruct/" + sp_octx.name()):
+                    sp_octx.discard_reconstruction(with_features=bool(self.args.sm_cluster))
+
+    def pass_over(self, args, outputs):
+        # Finds that the split is done, or that there is nothing to split
+        self.process(args, outputs)
+
+    def has_step(self, step):
+        return self.journal is not None and self.journal.has_step(step)
+
+    def finish_step(self, *steps):
+        if self.journal is not None:
+            self.journal.finish_step(*steps)
+
     def process(self, args, outputs):
         tree = outputs['tree']
         reconstruction = outputs['reconstruction']
@@ -42,7 +79,7 @@ class ODMSplitStage(types.ODM_Stage):
             # If we have a cluster address, we'll use a distributed workflow
             local_workflow = not bool(args.sm_cluster)
 
-            octx = OSFMContext(tree.opensfm)
+            octx = OSFMContext(tree.opensfm, self.journal)
             split_done_file = octx.path("split_done.txt")
 
             if not io.file_exists(split_done_file) or self.rerun():
@@ -120,18 +157,30 @@ class ODMSplitStage(types.ODM_Stage):
                                 for p in secondary_band_photos:
                                     system.link_file(os.path.join(tree.dataset_raw, p.filename), submodel_images_dir)
 
+                self.finish_step("submodels")
+
                 # Reconstruct each submodel
                 log.INFO("Dataset has been split into %s submodels. Reconstructing each submodel..." % len(submodel_paths))
                 self.update_progress(25)
 
                 if local_workflow:
                     for sp in submodel_paths:
-                        log.INFO("Reconstructing %s" % sp)
                         local_sp_octx = OSFMContext(sp)
+                        step = "reconstruct/" + local_sp_octx.name()
+                        if self.has_step(step):
+                            log.INFO("Already reconstructed %s" % sp)
+                            continue
+
+                        log.INFO("Reconstructing %s" % sp)
+                        if args.rolling_shutter and self.journal is not None:
+                            # The correction writes into the features, which all
+                            # submodels share. A stop here starts the split over.
+                            self.journal.keep_steps(lambda s: s.startswith("reconstruct/"))
                         local_sp_octx.create_tracks(self.rerun())
                         local_sp_octx.reconstruct(args.sfm_algorithm, args.rolling_shutter, not args.sfm_no_partial, self.rerun())
+                        self.finish_step("features", "matches", "submodels", step)
                 else:
-                    lre = LocalRemoteExecutor(args.sm_cluster, args.sfm_algorithm, args.rolling_shutter, self.rerun())
+                    lre = LocalRemoteExecutor(args.sm_cluster, args.sfm_algorithm, args.rolling_shutter, self.rerun(), self.journal)
                     lre.set_projects([os.path.abspath(os.path.join(p, "..")) for p in submodel_paths])
                     lre.run_reconstruction()
 
@@ -154,7 +203,9 @@ class ODMSplitStage(types.ODM_Stage):
                         unaligned_recon = sp_octx.path('reconstruction.unaligned.json')
                         main_recon = sp_octx.path('reconstruction.json')
 
-                        if io.file_exists(main_recon) and io.file_exists(unaligned_recon) and not self.rerun():
+                        # A submodel that was stopped while it georeferenced its
+                        # reconstruction has no main_recon until it runs again
+                        if (io.file_exists(main_recon) or self.has_step("aligned")) and io.file_exists(unaligned_recon) and not self.rerun():
                             log.INFO("Submodel %s has already been aligned." % sp_octx.name())
                             continue
 
@@ -171,6 +222,8 @@ class ODMSplitStage(types.ODM_Stage):
                         shutil.move(aligned_recon, main_recon)
                         log.INFO("%s is now %s" % (aligned_recon, main_recon))
 
+                self.finish_step("aligned")
+
                 # Remove invalid submodels
                 submodel_paths = [p for p in submodel_paths if not p in remove_paths]
 
@@ -178,6 +231,10 @@ class ODMSplitStage(types.ODM_Stage):
                 if local_workflow:
                     for sp in submodel_paths:
                         sp_octx = OSFMContext(sp)
+                        step = "toolchain/" + sp_octx.name()
+                        if self.has_step(step):
+                            log.INFO("Already processed %s" % sp_octx.name())
+                            continue
 
                         log.INFO("========================")
                         log.INFO("Processing %s" % sp_octx.name()) 
@@ -187,6 +244,7 @@ class ODMSplitStage(types.ODM_Stage):
 
                         # Re-run the ODX toolchain on the submodel
                         system.run_submodel(argv)
+                        self.finish_step(step)
                 else:
                     lre.set_projects([os.path.abspath(os.path.join(p, "..")) for p in submodel_paths])
                     lre.run_toolchain()
@@ -203,6 +261,20 @@ class ODMSplitStage(types.ODM_Stage):
 
 
 class ODMMergeStage(types.ODM_Stage):
+    # The same files as the stages of a job that is not split
+    writes = ["odm_georeferencing/odm_georeferenced_model*",
+              "odm_georeferencing/pc_classify_done.txt",
+              "entwine_pointcloud", "entwine_pointcloud-tmp",
+              "odm_orthophoto", "orthophoto_tiles",
+              "odm_dem", "dsm_tiles", "dtm_tiles",
+              "odm_report", "cameras.json"]
+
+    def pass_over(self, args, outputs):
+        if outputs['large']:
+            self.next_stage = self.last_stage()
+        else:
+            self.progress = 0.0
+
     def process(self, args, outputs):
         tree = outputs['tree']
         reconstruction = outputs['reconstruction']

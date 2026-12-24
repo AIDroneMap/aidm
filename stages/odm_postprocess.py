@@ -8,6 +8,10 @@ from modules.ogctiles import build_3dtiles
 from modules.gltf import obj2glb
 
 class ODMPostProcess(types.ODM_Stage):
+    writes = ["3d_tiles",
+              "odm_texturing/odm_textured_model_geo*.glb",
+              "odm_texturing_25d/odm_textured_model_geo*.glb"]
+
     def process(self, args, outputs):
         tree = outputs['tree']
         reconstruction = outputs['reconstruction']
@@ -38,8 +42,11 @@ class ODMPostProcess(types.ODM_Stage):
             build_3dtiles(args, tree, reconstruction, self.rerun())
 
         if args.copy_to:
+            # The copies lie outside the project, so they stay until there are
+            # new results. After a stop they may be older ones or partial.
+            replace = self.rerun() or (self.journal is not None and self.journal.discards)
             try:
-                copy_paths([os.path.join(args.project_path, p) for p in get_processing_results_paths()], args.copy_to, self.rerun())
+                copy_paths([os.path.join(args.project_path, p) for p in get_processing_results_paths()], args.copy_to, replace)
             except Exception as e:
                 log.WARNING("Cannot copy to %s: %s" % (args.copy_to, str(e)))
 
