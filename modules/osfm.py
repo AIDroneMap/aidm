@@ -633,6 +633,23 @@ class OSFMContext:
             f.write(json.dumps(reconstruction))
 
 
+    def panorama_view_width(self, max_size):
+        """
+        Width in pixels of the flat views that a panorama is cut into.
+        A view covers 90 of the 360 degrees, so a quarter of the panorama
+        width keeps its resolution. OpenSfM takes one width for all
+        panoramas: the widest one decides.
+        :param max_size largest side allowed for an undistorted image
+        :return width, or None if no camera of the project is a panorama
+        """
+        cameras = DataSet(self.opensfm_project_path).load_camera_models().values()
+        widths = [c.width for c in cameras if pygeometry.Camera.is_panorama(c.projection_type)]
+
+        if not widths:
+            return None
+
+        return min(max(widths) // 4, max_size)
+
     def update_config(self, cfg_dict):
         cfg_file = self.get_config_file_path()
         log.INFO("Updating %s" % cfg_file)
