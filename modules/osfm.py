@@ -6,7 +6,7 @@ import os, shutil, sys, json, argparse, copy
 import yaml
 import numpy as np
 import pyproj
-from pyproj import CRS
+from pyproj import CRS, Transformer
 from modules import io
 from modules import log
 from modules import system
@@ -24,7 +24,7 @@ from opensfm.types import Reconstruction
 from opensfm import report
 from modules.multispectral import get_photos_by_band
 from modules.gpu import has_gpu
-from opensfm import multiview, exif
+from opensfm import multiview, exif, pygeometry
 
 
 # What the opensfm stage writes in its folder after the reconstruction.
@@ -633,6 +633,23 @@ class OSFMContext:
             f.write(json.dumps(reconstruction))
 
 
+    def panorama_view_width(self, max_size):
+        """
+        Width in pixels of the flat views that a panorama is cut into.
+        A view covers 90 of the 360 degrees, so a quarter of the panorama
+        width keeps its resolution. OpenSfM takes one width for all
+        panoramas: the widest one decides.
+        :param max_size largest side allowed for an undistorted image
+        :return width, or None if no camera of the project is a panorama
+        """
+        cameras = DataSet(self.opensfm_project_path).load_camera_models().values()
+        widths = [c.width for c in cameras if pygeometry.Camera.is_panorama(c.projection_type)]
+
+        if not widths:
+            return None
+
+        return min(max(widths) // 4, max_size)
+
     def update_config(self, cfg_dict):
         cfg_file = self.get_config_file_path()
         log.INFO("Updating %s" % cfg_file)
@@ -691,6 +708,49 @@ class OSFMContext:
         
         log.INFO("Wrote reference_lla.json")
 
+    def export_geocoords(self, proj4, offset):
+        """
+        Write reconstruction.geocoords.json, the reconstruction moved from the
+        local frame of reference_lla.json to map coordinates minus the offset.
+
+        A map projection scales horizontal distances and leaves heights alone,
+        which no camera pose can hold. So each camera gets its exact easting and
+        northing, a true rotation, and a height above the ground it sees that
+        follows the map scale. The rays then meet the ground at its map position.
+        The ground level comes from the sparse points of tracks.csv that the
+        camera sees. Each sparse point takes its exact map position.
+        :param proj4 (str) map projection
+        :param offset ((float, float)) easting and northing to subtract
+        """
+        data = DataSet(self.opensfm_project_path)
+        reference = data.load_reference()
+        tracks_manager = data.load_tracks_manager()
+        project = Transformer.from_crs(CRS.from_epsg(4979), CRS.from_proj4(proj4), always_xy=True).transform
+
+        def to_map(xyz):
+            lat, lon, alt = reference.to_lla(*np.transpose(xyz))
+            return np.column_stack(project(lon, lat, alt)) - [offset[0], offset[1], 0]
+
+        reconstructions = data.load_reconstruction()
+        for r in reconstructions:
+            points = list(r.points.values())
+            positions = to_map([p.coordinates for p in points])
+            heights = positions[:, 2]
+            height_of = dict(zip((p.id for p in points), heights))
+
+            for instance in r.rig_instances.values():
+                seen = [height_of[track_id] for shot_id in instance.keys()
+                        for track_id in tracks_manager.get_shot_observations(shot_id)
+                        if track_id in height_of]
+                # A merged partial reconstruction can hold a camera without points
+                ground = np.median(seen if seen else heights)
+                instance.pose = pose_to_map(instance.pose, ground, to_map)
+
+            for p, position in zip(points, positions):
+                p.coordinates = list(position)
+
+        data.save_reconstruction(reconstructions, "reconstruction.geocoords.json")
+
     def ground_control_points(self, proj4):
         """
         Load ground control point information.
@@ -739,6 +799,35 @@ class OSFMContext:
 
     def name(self):
         return os.path.basename(os.path.abspath(self.path("..")))
+
+def pose_to_map(pose, ground, to_map):
+    """
+    Move a camera pose to map coordinates.
+    :param pose (pygeometry.Pose) pose in the local frame
+    :param ground (float) map height of the ground that the camera sees
+    :param to_map (function) converts an array of local positions, one per row, to map coordinates
+    :return (pygeometry.Pose) pose in map coordinates
+    """
+    origin = pose.get_origin()
+    x, y, z = to_map([origin])[0]
+
+    # Local derivative of the projection, at ground level below the camera
+    below = origin - [0, 0, z - ground]
+    steps = to_map(below + np.vstack([np.zeros(3), np.eye(3)]))
+    jacobian = (steps[1:] - steps[0]).T
+
+    # Its rotation, without the map scale
+    u, _, vt = np.linalg.svd(jacobian)
+    rotation = np.dot(u, vt)
+
+    east, north, up = np.linalg.norm(jacobian, axis=1)
+    scale = np.sqrt(east * north) / up
+
+    # Rotation first: the translation of a pose is computed with its rotation
+    result = pygeometry.Pose()
+    result.set_rotation_matrix(np.dot(pose.get_rotation_matrix(), rotation.T))
+    result.set_origin(np.array([x, y, ground + scale * (z - ground)]))
+    return result
 
 def get_submodel_argv(args, submodels_path = None, submodel_name = None):
     """

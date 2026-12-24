@@ -98,9 +98,8 @@ def two_bands():
 
     types.ODM_Reconstruction.detect_multi_camera = detect_multi_camera
     multispectral.compute_band_maps = band_maps
-    multispectral.compute_alignment_matrices = lambda *args, **kwargs: {
-        "Red": {"warp_matrix": "matrix", "dimension": "size"}}
-    multispectral.align_image = lambda image, matrix, dimension: "%s aligned with %s" % (image, matrix)
+    multispectral.compute_band_alignment = lambda *args, **kwargs: {
+        "Red": lambda photo, image: "%s aligned as %s" % (image, photo.band_name)}
 
 
 class Engine:
@@ -231,6 +230,7 @@ class Fakes:
         osfm.tools.load_reconstruction_shots = lambda meta_data: meta_data.get_submodel_paths()
         osfm.tools.align_reconstructions = lambda shots, *args: shots
         osfm.tools.apply_transformations = self.align
+        osfm.OSFMContext.export_geocoords = lambda octx, proj4, offset: self.export_geocoords(octx.opensfm_project_path)
         for name, stage in self.later_stages().items():
             setattr(odm_app, name, stage)
 
@@ -313,6 +313,8 @@ class Fakes:
                    json.dumps({"made_of": digest(read(os.path.join(folder, "reconstruction.json")))}))
 
     def export_geocoords(self, folder):
+        submodel = re.search(r"(submodel_\d+)/opensfm$", folder)
+        self.worked("export_geocoords" + (":" + submodel.group(1) if submodel else ""))
         self.change(os.path.join(folder, "reconstruction.json"),
                     os.path.join(folder, "reconstruction.geocoords.json"), "geo")
 

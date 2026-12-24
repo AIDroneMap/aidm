@@ -5,7 +5,7 @@ import json
 from modules import context
 from modules import io
 from modules import types
-from modules.photo import PhotoCorruptedException
+from modules.photo import PhotoCorruptedException, sanitize_band_name
 from modules import log
 from modules import system
 from modules.geo import GeoFile
@@ -41,6 +41,8 @@ def load_images_database(database_file):
             for k in photo_json:
                 setattr(p, k, photo_json[k])
             p.__class__ = types.ODM_Photo
+            if isinstance(getattr(p, 'band_name', None), str):
+                p.band_name = sanitize_band_name(p.band_name)
             result.append(p)
 
     return result
