@@ -78,5 +78,20 @@ class TestOSFM(unittest.TestCase):
 
         self.assertNotIn('copy-to', get_submodel_args_dict(args))
 
+    def test_get_submodel_argv_drops_split_image_groups(self):
+        args = config.config(["--project-path", "/datasets", "--split-image-groups", "/datasets/groups.txt", "--crop", "5"])
+        expected = ['--crop', '5.0', '--orthophoto-cutline', '--dem-euclidean-map', '--skip-3dmodel', '--skip-report']
+
+        for argv in (get_submodel_argv(args),
+                     get_submodel_argv(args, "/submodels", "submodel_0000")):
+            self.assertNotIn('--split-image-groups', argv)
+            self.assertNotIn('/datasets/groups.txt', argv)
+
+        self.assertEqual(get_submodel_argv(args)[1:], expected)
+        self.assertEqual(get_submodel_argv(args, "/submodels", "submodel_0000")[1:],
+            expected + ['--project-path', '/submodels', 'submodel_0000'])
+
+        self.assertNotIn('split-image-groups', get_submodel_args_dict(args))
+
 if __name__ == '__main__':
     unittest.main()
