@@ -3,6 +3,7 @@
 Every test goes through the real runner, modules.system.run, with a stand-in
 program that writes down the arguments it got.
 """
+import argparse
 import contextlib
 import io
 import json
@@ -333,6 +334,54 @@ class TestProjectPath(unittest.TestCase):
             self.assertIn(submodel, printed.getvalue())
             self.assertIn("'$'", printed.getvalue())
             self.assertEqual(self.snapshot(submodel), before)
+
+    @unittest.skipIf(sys.platform == "win32", "POSIX paths cannot be created on Windows")
+    def test_split_stage_stops_before_writes_or_reconstruction_for_unsafe_submodel_path(self):
+        from stages import splitmerge
+        from modules import types
+
+        with tempfile.TemporaryDirectory() as tmp:
+            project = self.make_project(tmp, "proj")
+            os.makedirs(os.path.join(project, "opensfm", "exif"))
+            os.makedirs(os.path.join(project, "opensfm", "features"))
+            os.makedirs(os.path.join(project, "opensfm", "matches"))
+            os.makedirs(os.path.join(project, "submodels"))
+            with open(os.path.join(project, "opensfm", "image_list.txt"), "w", encoding="utf-8") as f:
+                f.write("")
+            with open(os.path.join(project, "image_groups.txt"), "w", encoding="utf-8") as f:
+                f.write("")
+            geo_file = os.path.join(project, "geo.txt")
+            with open(geo_file, "w", encoding="utf-8") as f:
+                f.write("EPSG:4326\n")
+
+            clean_sp = os.path.join(project, "submodels", "submodel_0000", "opensfm")
+            bad_sp = os.path.join(project, "submodels", "submodel_$x", "opensfm")
+            for sp in (clean_sp, bad_sp):
+                os.makedirs(sp)
+                os.makedirs(os.path.join(sp, "..", "images"))
+
+            with mock.patch.object(config, "args", None):
+                args = config.config(["--project-path", tmp, "proj"], parser=argparse.ArgumentParser())
+            args.project_path = project
+
+            outputs = {
+                "tree": types.ODM_Tree(project, geo_file=geo_file),
+                "reconstruction": types.ODM_Reconstruction([]),
+            }
+            mds = mock.Mock()
+            mds.get_submodel_paths.return_value = [clean_sp, bad_sp]
+
+            with mock.patch.object(splitmerge.metadataset, "MetaDataSet", return_value=mds), \
+                    mock.patch.object(subprocess, "Popen", side_effect=AssertionError("shell command ran")) as popen:
+                stage = splitmerge.ODMSplitStage("split", args)
+                with self.assertRaises(system.ExitException) as raised:
+                    stage.process(args, outputs)
+
+            self.assertIn(bad_sp, str(raised.exception))
+            self.assertIn("'$'", str(raised.exception))
+            self.assertFalse(os.path.exists(os.path.join(clean_sp, "..", "geo.txt")))
+            self.assertFalse(os.path.exists(os.path.join(bad_sp, "..", "geo.txt")))
+            popen.assert_not_called()
 
     @unittest.skipIf(sys.platform == "win32", "POSIX paths cannot be created on Windows")
     def test_run_accepts_safe_special_characters_in_project_path(self):
