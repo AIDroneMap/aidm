@@ -133,6 +133,24 @@ class TestRunOpenSfM(unittest.TestCase):
         self.assertEqual(len(first[2]), 6)
         self.assertEqual(run(), first)
 
+    def test_finished_undistortion_needs_no_camera_models(self):
+        """The golden input is such a project: undistorted, without the camera file."""
+        _, image_path = self.write_project(perspective_camera(), stopped=False)
+        self.run_stage(image_path)
+        os.remove(self.opensfm("camera_models.json"))
+        before = self.read_config()
+
+        self.run_stage(image_path)
+        self.assertEqual(self.read_config(), before)
+
+    def test_each_undistortion_sets_the_view_width(self):
+        """A job with several bands undistorts twice, and can stop between the two."""
+        for run_id in ("nominal", "primary"):
+            with self.subTest(run_id=run_id):
+                self.write_project(panorama_camera(), stopped=True)
+                OSFMContext(self.tree.opensfm).convert_and_undistort(IMAGE_WIDTH, runId=run_id)
+                self.assertEqual(self.read_config()["depthmap_resolution"], IMAGE_WIDTH // 4)
+
     def test_other_cameras_keep_their_configuration(self):
         settings, image_path = self.write_project(perspective_camera(), stopped=False)
         self.run_stage(image_path)

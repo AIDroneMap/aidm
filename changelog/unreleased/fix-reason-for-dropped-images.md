@@ -1,0 +1,1 @@
+- When the dataset stage drops an image, the warning now gives the reason (#263). A TIFF with more than four bands is no longer called corrupted: the warning names the band count and says that AIDM needs one file for each band. An empty or cut-off image still logs as corrupted, with the error reported by the image reader. Evidence: `tests/test_dropped_images.py`.

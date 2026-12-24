@@ -212,6 +212,8 @@ class ODMReport(types.ODM_Stage):
                         osfm_dem = os.path.join(osfm_stats_dir, "%s.png" % dem)
                         preview_ok = False
                         try:
+                            # GDAL would read the statistics of an earlier model from it
+                            remove_files([resized_dem_file + ".aux.xml"])
                             system.run("gdal_translate -outsize {} 0 \"{}\" \"{}\" --config GDAL_CACHEMAX {}%".format(image_target_size, dem_file, resized_dem_file, get_max_memory()))
 
                             log.INFO("Computing raster stats for %s" % resized_dem_file)
