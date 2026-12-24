@@ -230,13 +230,12 @@ class ODMReport(types.ODM_Stage):
                         finally:
                             to_remove = [
                                 resized_dem_file,
-                                resized_dem_file + ".aux.xml",
                                 colored_dem,
                                 hillshade_dem,
                                 colored_hillshade_dem,
                             ]
                             if not preview_ok:
-                                to_remove.extend([osfm_dem, osfm_dem + ".aux.xml"])
+                                to_remove.extend([resized_dem_file + ".aux.xml", osfm_dem, osfm_dem + ".aux.xml"])
                             remove_files(to_remove)
             else:
                 log.WARNING("Cannot generate overlap diagram, cannot compute point cloud bounds")

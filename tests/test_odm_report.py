@@ -153,6 +153,20 @@ class TestODMReportDemPreview(unittest.TestCase):
 
         return fake_run
 
+    def test_successful_previews_keep_only_their_statistics(self):
+        self.run_report(self.make_fake_run([]))
+
+        self.assertTrue(os.path.isfile(os.path.join(self.stats_dir, "dsm.png")))
+        self.assertTrue(os.path.isfile(os.path.join(self.stats_dir, "dtm.png")))
+        # The golden comparison of the release builds names
+        # odm_dem/dsm.preview.tif.aux.xml: it is an output, not a leftover.
+        self.assertEqual(sorted(os.listdir(self.dem_dir)), [
+            "dsm.preview.tif.aux.xml",
+            "dsm.tif",
+            "dtm.preview.tif.aux.xml",
+            "dtm.tif",
+        ])
+
     def test_hillshade_failure_skips_dsm_preview_and_finishes(self):
         stale_dsm_png = os.path.join(self.stats_dir, "dsm.png")
         stale_dsm_aux = stale_dsm_png + ".aux.xml"
@@ -170,7 +184,7 @@ class TestODMReportDemPreview(unittest.TestCase):
         self.assertFalse(os.path.exists(stale_dsm_aux))
         self.assertTrue(os.path.isfile(os.path.join(self.stats_dir, "dtm.png")))
         self.assertTrue(os.path.isfile(os.path.join(self.tree.odm_report, "report.pdf")))
-        self.assertEqual(sorted(os.listdir(self.dem_dir)), ["dsm.tif", "dtm.tif"])
+        self.assertEqual(sorted(os.listdir(self.dem_dir)), ["dsm.tif", "dtm.preview.tif.aux.xml", "dtm.tif"])
 
     def test_cleanup_error_warns_and_finishes(self):
         stale_dsm_png = os.path.join(self.stats_dir, "dsm.png")
@@ -197,7 +211,7 @@ class TestODMReportDemPreview(unittest.TestCase):
         self.assertFalse(os.path.exists(stale_dsm_aux))
         self.assertTrue(os.path.isfile(os.path.join(self.stats_dir, "dtm.png")))
         self.assertTrue(os.path.isfile(os.path.join(self.tree.odm_report, "report.pdf")))
-        self.assertEqual(sorted(os.listdir(self.dem_dir)), ["dsm.preview.tif", "dsm.tif", "dtm.tif"])
+        self.assertEqual(sorted(os.listdir(self.dem_dir)), ["dsm.preview.tif", "dsm.tif", "dtm.preview.tif.aux.xml", "dtm.tif"])
 
     def test_png_failure_cleans_up_and_finishes(self):
         commands = []
@@ -207,7 +221,7 @@ class TestODMReportDemPreview(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.stats_dir, "dsm.png")))
         self.assertTrue(os.path.isfile(os.path.join(self.stats_dir, "dtm.png")))
         self.assertTrue(os.path.isfile(os.path.join(self.tree.odm_report, "report.pdf")))
-        self.assertEqual(sorted(os.listdir(self.dem_dir)), ["dsm.tif", "dtm.tif"])
+        self.assertEqual(sorted(os.listdir(self.dem_dir)), ["dsm.tif", "dtm.preview.tif.aux.xml", "dtm.tif"])
 
     def test_resize_failure_cleans_up_and_finishes(self):
         commands = []
@@ -217,7 +231,7 @@ class TestODMReportDemPreview(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.stats_dir, "dsm.png")))
         self.assertTrue(os.path.isfile(os.path.join(self.stats_dir, "dtm.png")))
         self.assertTrue(os.path.isfile(os.path.join(self.tree.odm_report, "report.pdf")))
-        self.assertEqual(sorted(os.listdir(self.dem_dir)), ["dsm.tif", "dtm.tif"])
+        self.assertEqual(sorted(os.listdir(self.dem_dir)), ["dsm.tif", "dtm.preview.tif.aux.xml", "dtm.tif"])
 
 
 if __name__ == "__main__":
