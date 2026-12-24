@@ -18,4 +18,4 @@ Licensing for portions of ODX are as follows:
 * Qhull - http://www.qhull.org/COPYING.txt
 * libext - https://github.com/WebODM/ODX/blob/gh-pages/licenses/libext_copyright.txt
 * libx11 - https://github.com/WebODM/ODX/blob/gh-pages/licenses/libx11_copyright.txt
-* MVS Texturing - BSD - https://github.com/nmoehrle/mvs-texturing/blob/master/LICENSE.txt
+* MVS Texturing: AGPLv3, https://github.com/WebODM/mvs-texturing/blob/10da6d6e616691e0b492c8e406fba4d96d25d3c9/LICENSE.txt. The notice of its first authors, BSD 3-Clause, is in `mvs-texturing_copyright.txt` in this folder.

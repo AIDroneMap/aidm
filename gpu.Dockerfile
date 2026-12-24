@@ -84,13 +84,15 @@ RUN mkdir -p /usr/local/lib/aidm-cuda-stub \
 
 # Install shared libraries that we depend on via APT, but *not*
 # the -dev packages to save space!
-# Also run a smoke test on AIDM and OpenSfM, and check that OpenMVS
-# can find all its shared libraries without a GPU. Then check that only the
+# Also check the float textures of the texrecon just built, run a smoke test
+# on AIDM and OpenSfM, and check that OpenMVS can find all its shared
+# libraries without a GPU. Then check that only the
 # GPU wheel of ONNX Runtime is installed, that it offers the CUDA provider,
 # and that the CUDA provider finds all its shared libraries, cuDNN included.
 RUN bash configure.sh installruntimedeps \
   && apt-get clean \
   && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/* \
+  && AIDM_TEST_TEXRECON=1 python3 -m unittest tests/test_texrecon_float_range.py \
   && bash run.sh --help \
   && bash -c "eval $(python3 /code/modules/context.py) && python3 -c 'from opensfm import io, pymap'" \
   && ! ldd /code/SuperBuild/install/bin/OpenMVS/DensifyPointCloud | grep "not found" \
