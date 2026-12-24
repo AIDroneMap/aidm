@@ -176,5 +176,3 @@ class ODMMvsTexStage(types.ODM_Stage):
         undistorted_images_path = os.path.join(tree.opensfm, "undistorted", "images")
         if io.dir_exists(undistorted_images_path):
             shutil.rmtree(undistorted_images_path)
-
-

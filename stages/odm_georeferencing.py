@@ -301,7 +301,3 @@ class ODMGeoreferencingStage(types.ODM_Stage):
         tree = outputs['tree']
         if io.file_exists(tree.odm_georeferencing_model_laz) and io.file_exists(tree.filtered_point_cloud):
             os.remove(tree.filtered_point_cloud)
-
-
-
-
