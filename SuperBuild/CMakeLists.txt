@@ -316,7 +316,7 @@ else()
 endif()
 externalproject_add(poissonrecon
     GIT_REPOSITORY    https://github.com/pierotofy/PoissonRecon.git
-    GIT_TAG           3912
+    GIT_TAG           b1c872f7932b957df263562ff2450a8e1c248c1d # head of branch 3912 on 2026-12-24
     PREFIX            ${SB_BINARY_DIR}/PoissonRecon
     SOURCE_DIR        ${SB_SOURCE_DIR}/PoissonRecon
     UPDATE_COMMAND    ""
@@ -375,10 +375,11 @@ externalproject_add(lastools
 
 externalproject_add(draco
     GIT_REPOSITORY    https://github.com/pierotofy/draco
-    GIT_SHALLOW       ON
     # A clone-local insteadOf rule does not reach submodule clones.
     GIT_CONFIG        submodule.third_party/eigen.url=${AIDM_EIGEN_REPOSITORY}
-    GIT_TAG           383
+    # No GIT_SHALLOW: a shallow clone holds only the heads of branches and tags,
+    # so this commit would be missing as soon as the branch moves.
+    GIT_TAG           378178e2d896440f1f28f8492cb8bf50206bbfc2 # head of branch 383 on 2026-12-24
     PREFIX            ${SB_BINARY_DIR}/draco
     SOURCE_DIR        ${SB_SOURCE_DIR}/draco
     CMAKE_ARGS        -DDRACO_TRANSCODER_SUPPORTED=ON 

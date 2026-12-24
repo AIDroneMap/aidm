@@ -13,7 +13,7 @@ ExternalProject_Add(${_proj_name}
   #--Download step--------------
   DOWNLOAD_DIR      ${SB_DOWNLOAD_DIR}
   GIT_REPOSITORY    https://github.com/WebODM/entwine/
-  GIT_TAG           370
+  GIT_TAG           5b387a98fcefd557f665c8daa0cbb05a75f64d36 # head of branch 370 on 2026-12-24
   #--Update/Patch step----------
   UPDATE_COMMAND    ""
   #--Configure step-------------
