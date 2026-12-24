@@ -133,6 +133,16 @@ class TestRunOpenSfM(unittest.TestCase):
         self.assertEqual(len(first[2]), 6)
         self.assertEqual(run(), first)
 
+    def test_finished_undistortion_needs_no_camera_models(self):
+        """The golden input is such a project: undistorted, without the camera file."""
+        _, image_path = self.write_project(perspective_camera(), stopped=False)
+        self.run_stage(image_path)
+        os.remove(self.opensfm("camera_models.json"))
+        before = self.read_config()
+
+        self.run_stage(image_path)
+        self.assertEqual(self.read_config(), before)
+
     def test_other_cameras_keep_their_configuration(self):
         settings, image_path = self.write_project(perspective_camera(), stopped=False)
         self.run_stage(image_path)
