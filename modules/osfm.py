@@ -574,11 +574,18 @@ class OSFMContext:
         else:
             log.INFO("Already extracted cameras")
     
-    def convert_and_undistort(self, rerun=False, imageFilter=None, image_list=None, runId="nominal"):
+    def convert_and_undistort(self, max_size, rerun=False, imageFilter=None, image_list=None, runId="nominal"):
         log.INFO("Undistorting %s ..." % self.opensfm_project_path)
         done_flag_file = self.path("undistorted", "%s_done.txt" % runId)
 
         if not io.file_exists(done_flag_file) or rerun:
+            # OpenSfM has no default for the width of the views it cuts a
+            # panorama into. The data set reads its configuration when it is
+            # opened, so the width is written before.
+            panorama_view_width = self.panorama_view_width(max_size)
+            if panorama_view_width is not None:
+                self.update_config({'depthmap_resolution': panorama_view_width})
+
             ds = DataSet(self.opensfm_project_path)
 
             if image_list is not None:
