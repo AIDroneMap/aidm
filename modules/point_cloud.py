@@ -1,4 +1,5 @@
 import os, sys, shutil, tempfile, math, json
+import numpy as np
 from modules import system
 from modules import log
 from modules import context
@@ -7,7 +8,7 @@ from modules import entwine
 from modules import io
 from modules.concurrency import parallel_map
 from modules.utils import double_quote
-from modules.boundary import as_polygon, as_geojson
+from modules.boundary import as_polygon, as_geojson, max_point_distance_from_geometry
 from modules.dem.pdal import run_pipeline
 from modules.opc import classify
 from modules.dem import commands
@@ -192,51 +193,68 @@ def get_extent(input_point_cloud):
     return bounds
 
 
-def get_outside_extent(input_point_cloud, polygon_wkt):
-    """Return the bounding box of points outside polygon_wkt, or None when none lie outside."""
+def max_distance_from_geometry(input_point_cloud, geom, outside_polygon_wkt=None, chunk_size=1000000):
+    """Return the largest XY distance from any point in input_point_cloud to geom.
+
+    When outside_polygon_wkt is given, measure only points outside that polygon.
+    Return None when no points match.
+    """
     fd_pipe, pipe_file = tempfile.mkstemp(suffix='.pipeline.json')
     os.close(fd_pipe)
-    fd_meta, meta_file = tempfile.mkstemp(suffix='.meta.json')
-    os.close(fd_meta)
+    fd_ply, ply_file = tempfile.mkstemp(suffix='.xy.ply')
+    os.close(fd_ply)
     try:
         reader_type = 'readers.ply' if input_point_cloud.lower().endswith('.ply') else 'readers.las'
-        pipeline = {
-            'pipeline': [
-                {
-                    'type': reader_type,
-                    'filename': os.path.abspath(input_point_cloud),
-                },
-                {
-                    'type': 'filters.crop',
-                    'polygon': polygon_wkt,
-                    'outside': True,
-                },
-                {
-                    'type': 'filters.stats',
-                    'dimensions': 'X,Y,Z',
-                },
-                {
-                    'type': 'writers.null',
-                },
-            ]
-        }
+        stages = [
+            {
+                'type': reader_type,
+                'filename': os.path.abspath(input_point_cloud),
+            },
+        ]
+        if outside_polygon_wkt is not None:
+            stages.append({
+                'type': 'filters.crop',
+                'polygon': outside_polygon_wkt,
+                'outside': True,
+            })
+        stages.append({
+            'type': 'writers.ply',
+            'filename': ply_file,
+            'storage_mode': 'little endian',
+            'dims': 'X=double,Y=double',
+        })
         with open(pipe_file, 'w') as f:
-            json.dump(pipeline, f)
-        run('pdal pipeline -i "{0}" --metadata "{1}"'.format(pipe_file, meta_file))
-        with open(meta_file, 'r') as f:
-            meta = json.load(f)
-        stages = meta.get('stages', meta)
-        stats = stages.get('filters.stats', {})
-        if isinstance(stats, list):
-            stats = stats[0] if stats else {}
-        bbox = stats.get('bbox', {}).get('native', {}).get('bbox')
-        if not bbox:
-            return None
-        if any(bbox.get(k) is None for k in ('minx', 'maxx', 'miny', 'maxy', 'minz', 'maxz')):
-            return None
-        return bbox
+            json.dump({'pipeline': stages}, f)
+        run('pdal pipeline -i "{0}"'.format(pipe_file))
+
+        vertex_count = 0
+        with open(ply_file, 'rb') as f:
+            while True:
+                line = f.readline().decode('ascii').strip()
+                if not line:
+                    raise IOError("Invalid PLY header in %s" % ply_file)
+                if line.lower().startswith('element vertex '):
+                    vertex_count = int(line.split()[2])
+                elif line.lower() == 'end_header':
+                    break
+            if vertex_count == 0:
+                return None
+
+            max_dist = 0.0
+            remaining = vertex_count
+            while remaining > 0:
+                count = min(remaining, chunk_size)
+                raw = np.fromfile(f, dtype='<f8', count=count * 2)
+                if raw.size != count * 2:
+                    raise IOError("Truncated PLY data in %s" % ply_file)
+                pts = raw.reshape(count, 2)
+                dist = max_point_distance_from_geometry(pts, geom)
+                if dist > max_dist:
+                    max_dist = dist
+                remaining -= count
+            return max_dist
     finally:
-        for path in (pipe_file, meta_file):
+        for path in (pipe_file, ply_file):
             if os.path.exists(path):
                 os.remove(path)
 

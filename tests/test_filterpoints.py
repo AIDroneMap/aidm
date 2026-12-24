@@ -222,6 +222,43 @@ class TestFilterPointsOutlierLimit(unittest.TestCase):
         self.assertEqual([w for w in warnings if 'Dropped points more than' in w], [])
         self.assertIsNone(filter_mock.call_args.kwargs['boundary'])
 
+    def test_l_shaped_cloud_with_far_cluster_reports_actual_retained_reach(self):
+        # Retained east/north clusters reach 402.5 m (rounds to 402 m), not the 569 m bbox corner.
+        east_cluster = _grid_points(450, 20, 6, 5, 0.5, z=0.0)
+        north_cluster = _grid_points(20, 450, 6, 5, 0.5, z=0.0)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            extent, outputs, warnings = self._run_stage(
+                tmpdir,
+                self.survey_points + east_cluster + north_cluster + self.far_cluster,
+            )
+
+        self.assertGreater(extent['maxx'], 449.0)
+        self.assertLess(extent['maxx'], 500.0)
+        self.assertGreater(extent['maxy'], 449.0)
+        self.assertLess(extent['maxy'], 500.0)
+        self.assertNotIn('boundary', outputs)
+        outlier_warnings = [w for w in warnings if 'Dropped points more than' in w]
+        self.assertEqual(len(outlier_warnings), 1)
+        self.assertIn('3000 m', outlier_warnings[0])
+        self.assertIn('now 402 m', outlier_warnings[0])
+
+    def test_separate_far_clusters_report_actual_original_reach(self):
+        # Separate clusters at 3000 m east and 3000 m north must report 3000 m, not the ~4243 m bbox corner.
+        far_north_cluster = _grid_points(20, 3047.5, 6, 5, 0.5, z=0.0)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            extent, outputs, warnings = self._run_stage(
+                tmpdir,
+                self.survey_points + self.far_cluster + far_north_cluster,
+            )
+
+        self.assertLess(extent['maxx'], 100.0)
+        self.assertLess(extent['maxy'], 100.0)
+        self.assertNotIn('boundary', outputs)
+        outlier_warnings = [w for w in warnings if 'Dropped points more than' in w]
+        self.assertEqual(len(outlier_warnings), 1)
+        self.assertIn('3000 m', outlier_warnings[0])
+        self.assertIn('now 0 m', outlier_warnings[0])
+
     def test_user_boundary_takes_precedence(self):
         user_boundary = [
             (500000.0 - 100.0, 5000000.0 - 100.0),
