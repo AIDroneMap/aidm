@@ -12,6 +12,7 @@ import numpy as np
 import yaml
 
 from modules import config, types
+from modules.journal import RunJournal
 from modules.osfm import OSFMContext
 from modules.photo import ODM_Photo
 from opensfm import pygeometry, pymap
@@ -107,6 +108,30 @@ class TestRunOpenSfM(unittest.TestCase):
 
     def test_panorama_project_that_stopped_continues(self):
         self.assert_panorama_is_cut(stopped=True)
+
+    def test_finished_stage_is_passed_over(self):
+        """
+        A run that was stopped in a later stage starts again: the views and
+        their width stay, and the next stages get the same size as before.
+        """
+        _, image_path = self.write_project(panorama_camera(), stopped=False)
+        args = config.config(["--project-path", self.tree.root_path, "--skip-report"])
+        journal = RunJournal(self.tree.root_path, config.processopts)
+        journal.start(args)
+
+        def run():
+            stage = ODMOpenSfMStage("opensfm", args)
+            stage.journal = journal
+            outputs = {"tree": self.tree, "reconstruction": types.ODM_Reconstruction([ODM_Photo(image_path)])}
+            stage.run(outputs)
+            views = glob.glob(self.opensfm("undistorted", "images", "*.tif"))
+            return outputs["undist_image_max_size"], self.read_config(), {v: os.stat(v).st_mtime_ns for v in views}
+
+        first = run()
+        self.assertTrue(journal.is_finished("opensfm"))
+        self.assertEqual(first[1]["depthmap_resolution"], IMAGE_WIDTH // 4)
+        self.assertEqual(len(first[2]), 6)
+        self.assertEqual(run(), first)
 
     def test_other_cameras_keep_their_configuration(self):
         settings, image_path = self.write_project(perspective_camera(), stopped=False)
