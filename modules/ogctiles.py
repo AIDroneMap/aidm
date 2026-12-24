@@ -79,9 +79,7 @@ def build_textured_model(input_obj, output_path, reference_lla = None, model_bou
     if not os.path.isfile(tileset_path):
         if built:
             log.WARNING(
-                "3D tiles model is incomplete: %s is missing. "
-                "Obj2Tiles can exit without writing it when it cannot read a texture, "
-                "such as float or 16-bit textures from calibrated multispectral or thermal jobs."
+                "3D tiles model is incomplete: Obj2Tiles reported no failure, but %s is missing."
                 % tileset_path
             )
         if io.dir_exists(output_path):
@@ -155,4 +153,4 @@ def build_3dtiles(args, tree, reconstruction, rerun=False):
     if not os.path.isdir(pointcloud_output_path) or rerun:
         build_pointcloud(tree.odm_georeferencing_model_laz, pointcloud_output_path, args.max_concurrency, rerun)
     else:
-        log.WARNING("OGC 3D Tiles model %s already generated" % model_output_path)
+        log.WARNING("OGC 3D Tiles point cloud %s already generated" % pointcloud_output_path)

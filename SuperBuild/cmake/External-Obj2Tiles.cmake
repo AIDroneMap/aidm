@@ -1,15 +1,24 @@
 set(_proj_name obj2tiles)
 set(_SB_BINARY_DIR "${SB_BINARY_DIR}/${_proj_name}")
 
-set(OBJ2TILES_VERSION v1.5.0)
+# The version, the commit for Windows and the three hashes change together.
+# Compare THIRD_PARTY_NOTICES.md of the new release with
+# licenses/libtiff.net_copyright.txt, which holds the part about what we ship.
+set(OBJ2TILES_VERSION v1.13.1)
 set(OBJ2TILES_EXT "")
+
+# Only the program is installed. The release also brings libktx, for a texture
+# format the engine does not use.
+# The check runs after the install step, on the installed program.
+set(_obj2tiles_check "${PYTHON_EXE_PATH}" "${SB_ROOT_DIR}/obj2tiles/check.py"
+                     "${SB_INSTALL_DIR}/bin/Obj2Tiles${CMAKE_EXECUTABLE_SUFFIX}" "${SB_INSTALL_DIR}")
 
 if (WIN32)
   # Windows builds Obj2Tiles from source with the .NET SDK of the build machine.
-  # The pin is the commit of the tag v1.5.0, so a moved tag changes nothing.
+  # The pin is the commit of the tag v1.13.1, so a moved tag changes nothing.
   # The packages it restores come from the NuGet registry at the versions its
   # project files pin. Nothing is downloaded from a release page.
-  set(OBJ2TILES_COMMIT 042c7a0429f6b38b3cb3bfc176b1764435675e23)
+  set(OBJ2TILES_COMMIT c5acd485a6bcd6e3a38f0f331dc04c6fe1c2de96)
   set(OBJ2TILES_NUGET_SOURCE https://api.nuget.org/v3/index.json)
   # The project targets net10.0, so the SDK must be 10 or newer.
   set(OBJ2TILES_MIN_DOTNET_MAJOR 10)
@@ -72,6 +81,7 @@ if (WIN32)
     #--Install step---------------
     INSTALL_COMMAND   ${CMAKE_COMMAND} -E copy ${_obj2tiles_publish_dir}/Obj2Tiles.exe ${SB_INSTALL_DIR}/bin/Obj2Tiles.exe
               COMMAND ${CMAKE_COMMAND} -E echo "Obj2Tiles ${OBJ2TILES_VERSION} built from commit ${OBJ2TILES_COMMIT} and installed to ${SB_INSTALL_DIR}/bin/Obj2Tiles.exe"
+    TEST_COMMAND      ${_obj2tiles_check}
     #--Output logging-------------
     LOG_DOWNLOAD      OFF
     LOG_CONFIGURE     OFF
@@ -82,13 +92,13 @@ endif()
 
 # The hash of the archive changes with OBJ2TILES_VERSION and the platform.
 set(OBJ2TILES_ARCH "Linux64")
-set(OBJ2TILES_SHA256 7527d53b2306a127262242d0c10297be997b678504a0770eb728700912bfd550)
+set(OBJ2TILES_SHA256 930328e7038abd6952358ef8aea218ba33bf15958d7b91aed1d668b112b5c007)
 if(${CMAKE_SYSTEM_PROCESSOR} STREQUAL "aarch64")
     set(OBJ2TILES_ARCH "LinuxArm64")
-    set(OBJ2TILES_SHA256 75a1b5f7d35d65297bb54dc02caeada5b9f2fbbd5607b0844c4d02bd20404480)
+    set(OBJ2TILES_SHA256 84fb808bd48e758b871c9804fdef7c3b271ab954a1df314942f6c4558530f5eb)
 elseif(APPLE)
     set(OBJ2TILES_ARCH "Osx64")
-    set(OBJ2TILES_SHA256 07ac4d8081522cd5de36b65a51fbe917ce78b63b4421ec775a9aa8092ef573f5)
+    set(OBJ2TILES_SHA256 2ee96b6372a06f393124bfb44eee9db36c996bcea9291679961c46241c98b364)
 endif()
 
 
@@ -106,6 +116,7 @@ ExternalProject_Add(${_proj_name}
   BUILD_IN_SOURCE 1
   BUILD_COMMAND     ""
   INSTALL_COMMAND  ${CMAKE_COMMAND} -E copy ${SB_SOURCE_DIR}/${_proj_name}/Obj2Tiles${OBJ2TILES_EXT} ${SB_INSTALL_DIR}/bin
+  TEST_COMMAND     ${_obj2tiles_check}
   #--Output logging-------------
   LOG_DOWNLOAD      OFF
   LOG_CONFIGURE     OFF
