@@ -55,6 +55,35 @@ def extent_contained_in_geometry(extent, geom):
                 return False
     return True
 
+def _polygon_ring_coords(geom):
+    ring = geom.GetGeometryRef(0)
+    coords = np.asarray([(p[0], p[1]) for p in ring.GetPoints()], dtype=np.float64)
+    if len(coords) > 1 and np.array_equal(coords[0], coords[-1]):
+        coords = coords[:-1]
+    return coords
+
+def _convex_polygon_outside_mask(points, coords):
+    all_non_neg = np.ones(len(points), dtype=bool)
+    all_non_pos = np.ones(len(points), dtype=bool)
+    edge_count = len(coords)
+    for i in range(edge_count):
+        a = coords[i]
+        b = coords[(i + 1) % edge_count]
+        ab = b - a
+        cross = ab[0] * (points[:, 1] - a[1]) - ab[1] * (points[:, 0] - a[0])
+        all_non_neg &= cross >= 0.0
+        all_non_pos &= cross <= 0.0
+    return ~(all_non_neg | all_non_pos)
+
+def points_outside_convex_polygon(points, geom):
+    """Return the subset of (N, 2) points outside the convex polygon geom."""
+    if len(points) == 0:
+        return points
+    coords = _polygon_ring_coords(geom)
+    if len(coords) < 3:
+        return points
+    return points[_convex_polygon_outside_mask(points, coords)]
+
 def max_point_distance_from_geometry(points, geom):
     """Return the largest XY distance from an (N, 2) float array of points to convex geometry geom."""
     if len(points) == 0:
@@ -71,10 +100,7 @@ def max_point_distance_from_geometry(points, geom):
         coords = np.asarray([(p[0], p[1]) for p in geom.GetPoints()], dtype=np.float64)
         closed = False
     elif geom_type == ogr.wkbPolygon:
-        ring = geom.GetGeometryRef(0)
-        coords = np.asarray([(p[0], p[1]) for p in ring.GetPoints()], dtype=np.float64)
-        if len(coords) > 1 and np.array_equal(coords[0], coords[-1]):
-            coords = coords[:-1]
+        coords = _polygon_ring_coords(geom)
         closed = True
     else:
         raise ValueError("Unsupported geometry type: %s" % geom.GetGeometryName())
@@ -90,14 +116,7 @@ def max_point_distance_from_geometry(points, geom):
     edges = [(coords[i], coords[(i + 1) % len(coords)]) for i in range(edge_count)]
 
     if closed and len(coords) >= 3:
-        all_non_neg = np.ones(len(points), dtype=bool)
-        all_non_pos = np.ones(len(points), dtype=bool)
-        for a, b in edges:
-            ab = b - a
-            cross = ab[0] * (points[:, 1] - a[1]) - ab[1] * (points[:, 0] - a[0])
-            all_non_neg &= cross >= 0.0
-            all_non_pos &= cross <= 0.0
-        outside = points[~(all_non_neg | all_non_pos)]
+        outside = points[_convex_polygon_outside_mask(points, coords)]
         if len(outside) == 0:
             return 0.0
     else:

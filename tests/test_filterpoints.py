@@ -1,3 +1,4 @@
+import errno
 import json
 import os
 import tempfile
@@ -258,6 +259,33 @@ class TestFilterPointsOutlierLimit(unittest.TestCase):
         self.assertEqual(len(outlier_warnings), 1)
         self.assertIn('3000 m', outlier_warnings[0])
         self.assertIn('now 0 m', outlier_warnings[0])
+
+    def test_reach_calculation_uses_no_temp_files_across_chunks(self):
+        east_cluster = _grid_points(450, 20, 6, 5, 0.5, z=0.0)
+        north_cluster = _grid_points(20, 450, 6, 5, 0.5, z=0.0)
+        orig_max_dist = point_cloud.max_distance_from_geometry
+
+        def chunked_no_tmp(path, geom, outside_geom=None, chunk_size=16):
+            with mock.patch(
+                'modules.point_cloud.tempfile.mkstemp',
+                side_effect=OSError(errno.ENOSPC, 'No space left on device'),
+            ):
+                return orig_max_dist(path, geom, outside_geom=outside_geom, chunk_size=16)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with mock.patch.object(point_cloud, 'max_distance_from_geometry', side_effect=chunked_no_tmp) as dist_mock:
+                extent, outputs, warnings = self._run_stage(
+                    tmpdir,
+                    self.survey_points + east_cluster + north_cluster + self.far_cluster,
+                )
+
+        self.assertEqual(dist_mock.call_count, 2)
+        self.assertLess(extent['maxx'], 500.0)
+        self.assertNotIn('boundary', outputs)
+        outlier_warnings = [w for w in warnings if 'Dropped points more than' in w]
+        self.assertEqual(len(outlier_warnings), 1)
+        self.assertIn('3000 m', outlier_warnings[0])
+        self.assertIn('now 402 m', outlier_warnings[0])
 
     def test_user_boundary_takes_precedence(self):
         user_boundary = [

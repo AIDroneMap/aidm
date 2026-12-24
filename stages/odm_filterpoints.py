@@ -51,7 +51,7 @@ class ODMFilterPoints(types.ODM_Stage):
                             limit_reach_before = point_cloud.max_distance_from_geometry(
                                 inputPointCloud,
                                 hull,
-                                outside_polygon_wkt=limit_geom.ExportToWkt(),
+                                outside_geom=limit_geom,
                             )
                             if limit_reach_before is not None:
                                 limit_boundary = load_boundary(limit_geom.ExportToJson())
