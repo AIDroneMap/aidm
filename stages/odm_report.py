@@ -13,7 +13,7 @@ from modules import gsd
 from modules.point_cloud import export_info_json
 from modules.cropper import Cropper
 from modules.orthophoto import get_orthophoto_vars, get_max_memory, generate_png
-from modules.tiles.tiler import generate_colored_hillshade
+from modules.tiles.tiler import generate_colored_hillshade, remove_files
 from modules.utils import get_raster_stats, np_from_json
 
 def hms(seconds):
@@ -222,11 +222,16 @@ class ODMReport(types.ODM_Stage):
                         except Exception as e:
                             log.WARNING("Cannot generate %s preview for %s: %s" % (dem.upper(), dem_file, str(e)))
                         finally:
-                            if not preview_ok and os.path.isfile(osfm_dem):
-                                os.remove(osfm_dem)
-                            for f in [resized_dem_file, colored_dem, hillshade_dem, colored_hillshade_dem]:
-                                if f and os.path.isfile(f):
-                                    os.remove(f)
+                            to_remove = [
+                                resized_dem_file,
+                                resized_dem_file + ".aux.xml",
+                                colored_dem,
+                                hillshade_dem,
+                                colored_hillshade_dem,
+                            ]
+                            if not preview_ok:
+                                to_remove.extend([osfm_dem, osfm_dem + ".aux.xml"])
+                            remove_files(to_remove)
             else:
                 log.WARNING("Cannot generate overlap diagram, cannot compute point cloud bounds")
         else:

@@ -211,6 +211,60 @@ class TestTiles(unittest.TestCase):
         for path in expected:
             self.assertFalse(os.path.exists(path), path)
 
+    def test_colored_hillshade_cleanup_error_warns_and_returns_none(self):
+        geotiff = os.path.join(self.root, "dem.tif")
+        make_dem(geotiff)
+        colored_dem, hillshade_dem, colored_hillshade_dem = [
+            io.related_file_path(geotiff, postfix=postfix)
+            for postfix in ("color", "hillshade", "colored_hillshade")
+        ]
+        real_remove = os.remove
+
+        def fake_remove(path):
+            if path == colored_dem:
+                raise PermissionError("denied")
+            real_remove(path)
+
+        with mock.patch("modules.system.run", side_effect=self.make_hillshade_fake_run("hsv_merge")), \
+                mock.patch("os.remove", side_effect=fake_remove), \
+                mock.patch.object(tiler.log, "WARNING") as warning:
+            result = tiler.generate_colored_hillshade(geotiff)
+
+        self.assertEqual(result, (None, None, None))
+        warnings = [c.args[0] for c in warning.call_args_list if c.args]
+        self.assertTrue(any("Cannot remove temporary file %s" % colored_dem in w for w in warnings))
+        self.assertTrue(any("Cannot generate colored hillshade" in w for w in warnings))
+        self.assertTrue(os.path.exists(colored_dem))
+        self.assertFalse(os.path.exists(hillshade_dem))
+        self.assertFalse(os.path.exists(colored_hillshade_dem))
+
+    def test_dem_tiles_cleanup_error_warns_without_raising(self):
+        geotiff = os.path.join(self.root, "dem.tif")
+        make_dem(geotiff)
+        output_dir = os.path.join(self.root, "tiles")
+        colored_dem, hillshade_dem, colored_hillshade_dem = [
+            io.related_file_path(geotiff, postfix=postfix)
+            for postfix in ("color", "hillshade", "colored_hillshade")
+        ]
+        real_remove = os.remove
+
+        def fake_remove(path):
+            if path == colored_dem:
+                raise PermissionError("denied")
+            real_remove(path)
+
+        with mock.patch("modules.system.run", side_effect=self.make_hillshade_fake_run()), \
+                mock.patch("os.remove", side_effect=fake_remove), \
+                mock.patch.object(tiler.log, "WARNING") as warning:
+            tiler.generate_dem_tiles(geotiff, output_dir, 1, RESOLUTION)
+
+        warnings = [c.args[0] for c in warning.call_args_list if c.args]
+        self.assertTrue(any("Cannot remove temporary file %s" % colored_dem in w for w in warnings))
+        self.assertTrue(any("Cannot generate DEM tiles:" in w for w in warnings))
+        self.assertTrue(os.path.exists(colored_dem))
+        self.assertFalse(os.path.exists(hillshade_dem))
+        self.assertFalse(os.path.exists(colored_hillshade_dem))
+
 
 if __name__ == '__main__':
     unittest.main()

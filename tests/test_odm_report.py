@@ -155,7 +155,10 @@ class TestODMReportDemPreview(unittest.TestCase):
 
     def test_hillshade_failure_skips_dsm_preview_and_finishes(self):
         stale_dsm_png = os.path.join(self.stats_dir, "dsm.png")
+        stale_dsm_aux = stale_dsm_png + ".aux.xml"
         with open(stale_dsm_png, "wb") as f:
+            f.write(b"stale")
+        with open(stale_dsm_aux, "wb") as f:
             f.write(b"stale")
         commands = []
         warnings = self.run_report(self.make_fake_run(commands, fail_dsm_step="hillshade"))
@@ -164,9 +167,37 @@ class TestODMReportDemPreview(unittest.TestCase):
         self.assertTrue(any("Cannot generate colored hillshade" in w for w in warnings))
         self.assertTrue(any("Cannot generate DSM preview" in w for w in warnings))
         self.assertFalse(os.path.exists(stale_dsm_png))
+        self.assertFalse(os.path.exists(stale_dsm_aux))
         self.assertTrue(os.path.isfile(os.path.join(self.stats_dir, "dtm.png")))
         self.assertTrue(os.path.isfile(os.path.join(self.tree.odm_report, "report.pdf")))
         self.assertEqual(sorted(os.listdir(self.dem_dir)), ["dsm.tif", "dtm.tif"])
+
+    def test_cleanup_error_warns_and_finishes(self):
+        stale_dsm_png = os.path.join(self.stats_dir, "dsm.png")
+        stale_dsm_aux = stale_dsm_png + ".aux.xml"
+        with open(stale_dsm_png, "wb") as f:
+            f.write(b"stale")
+        with open(stale_dsm_aux, "wb") as f:
+            f.write(b"stale")
+        blocked_path = os.path.join(self.dem_dir, "dsm.preview.tif")
+        real_remove = os.remove
+
+        def fake_remove(path):
+            if path == blocked_path:
+                raise PermissionError("denied")
+            real_remove(path)
+
+        commands = []
+        with mock.patch("os.remove", side_effect=fake_remove):
+            warnings = self.run_report(self.make_fake_run(commands, fail_dsm_step="hillshade"))
+
+        self.assertTrue(any("Cannot remove temporary file %s" % blocked_path in w for w in warnings))
+        self.assertTrue(any("Cannot generate DSM preview" in w for w in warnings))
+        self.assertFalse(os.path.exists(stale_dsm_png))
+        self.assertFalse(os.path.exists(stale_dsm_aux))
+        self.assertTrue(os.path.isfile(os.path.join(self.stats_dir, "dtm.png")))
+        self.assertTrue(os.path.isfile(os.path.join(self.tree.odm_report, "report.pdf")))
+        self.assertEqual(sorted(os.listdir(self.dem_dir)), ["dsm.preview.tif", "dsm.tif", "dtm.tif"])
 
     def test_png_failure_cleans_up_and_finishes(self):
         commands = []

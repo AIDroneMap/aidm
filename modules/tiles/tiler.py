@@ -75,6 +75,17 @@ def generate_orthophoto_tiles(geotiff, output_dir, max_concurrency, resolution):
     except Exception as e:
         log.WARNING("Cannot generate orthophoto tiles: %s" % str(e))
 
+def remove_files(files):
+    """Remove each existing file in files, warning on OS errors without stopping."""
+    for f in files:
+        if not f:
+            continue
+        try:
+            if os.path.isfile(f):
+                os.remove(f)
+        except OSError as e:
+            log.WARNING("Cannot remove temporary file %s: %s" % (f, str(e)))
+
 def generate_colored_hillshade(geotiff):
     relief_file = os.path.join(os.path.dirname(__file__), "color_relief.txt")
     hsv_merge_script = os.path.join(os.path.dirname(__file__), "hsv_merge.py")
@@ -94,9 +105,7 @@ def generate_colored_hillshade(geotiff):
 
         return outputs
     except Exception as e:
-        for f in outputs:
-            if os.path.isfile(f):
-                os.remove(f)
+        remove_files(outputs)
         log.WARNING("Cannot generate colored hillshade: %s" % str(e))
         return (None, None, None)
 
@@ -112,6 +121,4 @@ def generate_dem_tiles(geotiff, output_dir, max_concurrency, resolution):
     except Exception as e:
         log.WARNING("Cannot generate DEM tiles: %s" % str(e))
     finally:
-        for f in [colored_dem, hillshade_dem, colored_hillshade_dem]:
-            if f and os.path.isfile(f):
-                os.remove(f)
+        remove_files([colored_dem, hillshade_dem, colored_hillshade_dem])
