@@ -1,0 +1,1 @@
+- Added the rolling shutter readout profile for the DJI Mini 5 Pro (`FC9313`) in `modules/rollingshutter.py`: 30 ms below 25 MP (12.5 MP mode) and 45 ms at 25 MP or above (50 MP mode), derived from the calibration in ODX PR 65 (#210). Evidence: `tests/test_rollingshutter.py` covers both modes and confirms the database entry exists.

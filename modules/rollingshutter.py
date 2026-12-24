@@ -31,6 +31,7 @@ RS_DATABASE = {
         43 if p.get_capture_megapixels() < 45 else  # 48MP 16:9 mode (actual 36.6MP)
         58                                          # 48MP 4:3 mode (actual 48.8MP)
     ), # DJI Mini 4 Pro (readout varies by resolution and aspect ratio, image heights all different)
+    'dji fc9313': lambda p: 30 if p.get_capture_megapixels() < 25 else 45, # DJI Mini 5 Pro (at 12.5MP readout is 30ms, at 50MP 45ms; source: ODX PR 65)
     
     'dji fc350': 30, # Inspire 1
     
