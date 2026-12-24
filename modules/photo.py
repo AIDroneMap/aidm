@@ -233,6 +233,12 @@ class ODM_Photo:
         self.irradiance_scale_to_si = None
         self.utc_time = None
 
+        # Factory calibration of the lens (DJI)
+        self.dewarp_data = None
+        self.calibrated_hmatrix = None
+        self.optical_center_x = None
+        self.optical_center_y = None
+
         # Camera angles in degrees, against the local north and vertical
         # Yaw: 0 --> top of image points north, 90 --> east, 270 --> west
         # Pitch: 0 --> nadir camera, 90 --> camera looks at the horizon,
@@ -480,6 +486,21 @@ class ODM_Photo:
 
                     self.set_attr_from_xmp_tag('gain_adjustment', xtags, [
                         'drone-dji:SensorGainAdjustment'
+                    ], float)
+
+                    self.set_attr_from_xmp_tag('dewarp_data', xtags, [
+                        'drone-dji:DewarpData'
+                    ])
+
+                    self.set_attr_from_xmp_tag('calibrated_hmatrix', xtags, [
+                        'drone-dji:CalibratedHMatrix'
+                    ])
+
+                    self.set_attr_from_xmp_tag('optical_center_x', xtags, [
+                        'drone-dji:CalibratedOpticalCenterX'
+                    ], float)
+                    self.set_attr_from_xmp_tag('optical_center_y', xtags, [
+                        'drone-dji:CalibratedOpticalCenterY'
                     ], float)
 
                     # Camera make / model for some cameras is stored in the XMP
@@ -858,6 +879,42 @@ class ODM_Photo:
                     coeffs.reverse()
 
                 return coeffs
+
+    def get_band_calibration(self):
+        """
+        Factory calibration of a multispectral lens of the DJI Mavic 3M, as its
+        image processing guide (v1.0, 2023.08) describes it.
+
+        :return (camera matrix, OpenCV distortion coefficients, homography from
+            the undistorted image to the image plane that all bands share),
+            or None when the photo does not carry a usable calibration
+        """
+        if not self.is_make_model("DJI", "M3M"):
+            return None
+        if None in (self.dewarp_data, self.calibrated_hmatrix, self.optical_center_x, self.optical_center_y):
+            return None
+
+        # The values are in pixels of the original image. The designed optical
+        # center is the middle of it, so this fails for a resized copy.
+        if abs(self.width - 2 * self.optical_center_x) > 2 or abs(self.height - 2 * self.optical_center_y) > 2:
+            return None
+
+        try:
+            # yyyy-mm-dd;fx,fy,cx,cy,k1,k2,p1,p2,k3
+            fx, fy, cx, cy, *distortion = map(float, self.dewarp_data.split(";")[-1].split(","))
+            homography = np.array(list(map(float, self.calibrated_hmatrix.split(",")))).reshape(3, 3)
+        except ValueError as e:
+            log.WARNING("Cannot read the lens calibration of %s: %s" % (self.filename, str(e)))
+            return None
+
+        camera = np.array([[fx, 0, self.optical_center_x + cx],
+                           [0, fy, self.optical_center_y + cy],
+                           [0, 0, 1]])
+        if len(distortion) != 5 or np.linalg.det(homography @ camera) == 0:
+            log.WARNING("Cannot use the lens calibration of %s" % self.filename)
+            return None
+
+        return camera, np.array(distortion), homography
 
     def get_utc_time(self):
         if self.utc_time:
