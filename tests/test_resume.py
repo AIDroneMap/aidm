@@ -254,6 +254,14 @@ class TestResume(EngineTest):
         self.assertIn('"geo(the aligned one of the split job)"',
                       self.read(os.path.join(project, "opensfm", "reconstruction.json")))
 
+        # Another change, and the run ends before the last stage
+        self.start(engine, "--skip-report", "--end-with", "opensfm")
+        self.assertNotIn("reconstruct", engine.work)
+        self.assertIn("undistort", engine.work)
+        self.assertIn('"geo(the aligned one of the split job)"',
+                      self.read(os.path.join(project, "opensfm", "reconstruction.json")))
+        self.assertFalse(os.path.exists(os.path.join(project, "odm_orthophoto", "odm_orthophoto.tif")))
+
     def test_two_kills_in_a_row(self):
         reference = self.project()
         engine = self.Engine(reference)
@@ -439,6 +447,61 @@ class TestResume(EngineTest):
         self.start(engine)
         self.assertEqual(engine.work, ["odm_orthophoto", "odm_report", "odm_postprocess"])
         self.assertSameTree(project, self.tree(reference))
+
+    def test_end_with_leaves_no_results_of_the_old_options(self):
+        cloud = "opensfm/undistorted/openmvs/scene_dense_dense_filtered.ply"
+        source = self.project()
+        self.start(self.Engine(source))
+        for options, stage in [
+            (["--feature-type", "orb"], "opensfm"),
+            (["--mesh-size", "1000"], "odm_meshing"),
+            # Read after the last stage of the run
+            (["--mesh-size", "1000"], "opensfm"),
+        ]:
+            with self.subTest(options=options, end_with=stage):
+                reference = self.project(source)
+                engine = self.Engine(reference)
+                self.start(engine, *options)
+                everything = engine.work
+
+                project = self.project(source)
+                engine = self.Engine(project)
+                self.start(engine, *options, "--end-with", stage)
+                done = engine.work
+                files = self.tree(project)
+                for path in ["odm_texturing/odm_textured_model_geo.obj", "odm_dem/dsm.tif",
+                             "odm_orthophoto/odm_orthophoto.tif"]:
+                    self.assertNotIn(path, set(files))
+                self.assertEqual(cloud in files, "--mesh-size" in options)
+                self.assertEqual("odm_meshing/odm_mesh.ply" in files, stage == "odm_meshing")
+
+                # The same start again has nothing to do and deletes nothing
+                self.start(engine, *options, "--end-with", stage)
+                self.assertEqual(engine.work, [])
+                self.assertSameTree(project, files)
+
+                self.start(engine, *options)
+                self.assertEqual(done + engine.work, everything)
+
+                # The list of images holds the path of the project that was copied
+                expected = self.tree(reference)
+                expected["opensfm/image_list.txt"] = self.tree(project)["opensfm/image_list.txt"]
+                self.assertSameTree(project, expected)
+
+    def test_end_with_deletes_only_what_the_option_changes(self):
+        project = self.project()
+        engine = self.Engine(project)
+        self.start(engine)
+        files = self.tree(project)
+        self.start(engine, "--end-with", "opensfm")
+        self.assertEqual(engine.work, [])
+        self.assertSameTree(project, files)
+
+        # An explicit rerun leaves the results of the other stages
+        for rerun in ["--rerun", "--rerun-from"]:
+            self.start(engine, "--mesh-size", "1000", rerun, "odm_meshing", "--end-with", "odm_meshing")
+            self.assertEqual(engine.work, ["odm_meshing"])
+            self.assertEqual(set(self.tree(project)), set(files))
 
     def test_rerun_keeps_its_meaning(self):
         project = self.project()
