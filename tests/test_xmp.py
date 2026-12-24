@@ -528,6 +528,61 @@ class TestXmpNormalization(unittest.TestCase):
             self.assertEqual(photo.latitude, 44.0)
             self.assertEqual(photo.longitude, -121.0)
 
+    def test_empty_xmp_exposure_preserves_exif_and_angles(self):
+        exif = make_exif('DJI', 'FC6310')
+        exif['Exif'] = {
+            piexif.ExifIFD.ExposureTime: (1, 100),
+        }
+        xmp = build_xmp_packet((
+            {},
+            {
+                'drone-dji:ExposureTime': '',
+                'drone-dji:FlightYawDegree': '20.0',
+                'drone-dji:GimbalPitchDegree': '-90.0',
+                'drone-dji:GimbalRollDegree': '0.0',
+            },
+        ))
+        with_exif = load_photo(self.tmpdir.name, 'empty_exp_exif.jpg', xmp, exif)
+        self.assertAlmostEqual(with_exif.exposure_time, 0.01)
+        self.assertEqual((with_exif.yaw, with_exif.pitch, with_exif.roll), (20.0, 0.0, 0.0))
+
+        without_exif = load_photo(self.tmpdir.name, 'empty_exp_none.jpg', xmp, make_exif('DJI', 'FC6310'))
+        self.assertIsNone(without_exif.exposure_time)
+        self.assertEqual((without_exif.yaw, without_exif.pitch, without_exif.roll), (20.0, 0.0, 0.0))
+
+    def test_split_rtk_flag_and_deviations_match_one_block(self):
+        exif = make_exif('DJI', 'FC6310')
+        for flag, expected_xy, expected_z in (('16', None, None), ('50', 0.04, 0.06)):
+            with self.subTest(rtk_flag=flag):
+                one = load_photo(
+                    self.tmpdir.name,
+                    f'rtk1_{flag}.jpg',
+                    build_xmp_packet(({
+                        'drone-dji:RtkFlag': flag,
+                        'drone-dji:RtkStdLon': '0.01',
+                        'drone-dji:RtkStdLat': '0.02',
+                        'drone-dji:RtkStdHgt': '0.03',
+                    }, {})),
+                    exif,
+                )
+                three = load_photo(
+                    self.tmpdir.name,
+                    f'rtk3_{flag}.jpg',
+                    build_xmp_packet(
+                        ({'drone-dji:RtkFlag': flag}, {}),
+                        ({'drone-dji:RtkStdLon': '0.01', 'drone-dji:RtkStdLat': '0.02'}, {}),
+                        ({'drone-dji:RtkStdHgt': '0.03'}, {}),
+                    ),
+                    exif,
+                )
+                self.assertEqual(snapshot(three), snapshot(one))
+                if expected_xy is None:
+                    self.assertIsNone(three.gps_xy_stddev)
+                    self.assertIsNone(three.gps_z_stddev)
+                else:
+                    self.assertAlmostEqual(three.gps_xy_stddev, expected_xy)
+                    self.assertAlmostEqual(three.gps_z_stddev, expected_z)
+
 
 if __name__ == '__main__':
     unittest.main()

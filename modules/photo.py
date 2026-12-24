@@ -303,7 +303,7 @@ class ODM_Photo:
             raise PhotoCorruptedException(str(e))
 
         tags = {}
-        focal_xtags = {}
+        merged_xtags = {}
 
         with open(_path_file, 'rb') as f:
             tags = read_exif_tags(f)
@@ -412,7 +412,9 @@ class ODM_Photo:
             for raw_xtags in xmp:
                 try:
                     xtags = normalize_xmp_tags(raw_xtags)
-                    focal_xtags.update(xtags)
+                    for key, value in xtags.items():
+                        if key not in merged_xtags or value is not None:
+                            merged_xtags[key] = value
 
                     band_name = self.get_xmp_tag(xtags, ['Camera:BandName', 'FLIR:BandName'])
                     if band_name is not None:
@@ -494,26 +496,6 @@ class ODM_Photo:
                         'drone-dji:RelativeAltitude'
                     ], float)
 
-                    # Phantom 4 RTK
-                    if 'drone-dji:RtkStdLon' in xtags:
-                        rtk_flag = self.get_xmp_tag(xtags, 'drone-dji:RtkFlag')
-                        if rtk_flag is None or int(float(rtk_flag)) == 50: # 50 = RTK fixed
-                            y = float(self.get_xmp_tag(xtags, 'drone-dji:RtkStdLon'))
-                            x = float(self.get_xmp_tag(xtags, 'drone-dji:RtkStdLat'))
-                            self.gps_xy_stddev = max(x, y)
-
-                            if 'drone-dji:RtkStdHgt' in xtags:
-                                self.gps_z_stddev = float(self.get_xmp_tag(xtags, 'drone-dji:RtkStdHgt'))
-                    else:
-                        self.set_attr_from_xmp_tag('gps_xy_stddev', xtags, [
-                            'Camera:GPSXYAccuracy',
-                            'GPSXYAccuracy'
-                        ], float)
-                        self.set_attr_from_xmp_tag('gps_z_stddev', xtags, [
-                            'Camera:GPSZAccuracy',
-                            'GPSZAccuracy'
-                        ], float)
-                    
                     # DJI Speed tags
                     if 'drone-dji:FlightXSpeed' in xtags and \
                        'drone-dji:FlightYSpeed' in xtags and \
@@ -533,11 +515,11 @@ class ODM_Photo:
                         self.set_attr_from_xmp_tag('black_level', xtags, [
                             'Camera:BlackCurrent'
                         ], str)
-                    if 'drone-dji:ExposureTime' in xtags:
-                        self.set_attr_from_xmp_tag('exposure_time', xtags, [
-                            'drone-dji:ExposureTime'
-                        ], float)
-                        self.exposure_time /= 1e6 # is in microseconds
+                    xmp_exposure = self.get_xmp_tag(xtags, ['drone-dji:ExposureTime'])
+                    if xmp_exposure is not None:
+                        if isinstance(xmp_exposure, str) and '/' in xmp_exposure:
+                            xmp_exposure = self.try_parse_fraction(xmp_exposure)
+                        self.exposure_time = float(xmp_exposure) / 1e6 # is in microseconds
 
                     if 'DLS:Yaw' in xtags:
                         self.set_attr_from_xmp_tag('dls_yaw', xtags, ['DLS:Yaw'], float)
@@ -571,6 +553,30 @@ class ODM_Photo:
                 # self.set_attr_from_xmp_tag('bandwidth', xtags, [
                 #     'Camera:WavelengthFWHM'
                 # ], float)
+
+            # Phantom 4 RTK and GPS accuracy are evaluated once across all
+            # blocks so a flag in one block still governs deviations in another.
+            try:
+                if 'drone-dji:RtkStdLon' in merged_xtags:
+                    rtk_flag = self.get_xmp_tag(merged_xtags, 'drone-dji:RtkFlag')
+                    if rtk_flag is None or int(float(rtk_flag)) == 50: # 50 = RTK fixed
+                        y = float(self.get_xmp_tag(merged_xtags, 'drone-dji:RtkStdLon'))
+                        x = float(self.get_xmp_tag(merged_xtags, 'drone-dji:RtkStdLat'))
+                        self.gps_xy_stddev = max(x, y)
+
+                        if 'drone-dji:RtkStdHgt' in merged_xtags:
+                            self.gps_z_stddev = float(self.get_xmp_tag(merged_xtags, 'drone-dji:RtkStdHgt'))
+                else:
+                    self.set_attr_from_xmp_tag('gps_xy_stddev', merged_xtags, [
+                        'Camera:GPSXYAccuracy',
+                        'GPSXYAccuracy'
+                    ], float)
+                    self.set_attr_from_xmp_tag('gps_z_stddev', merged_xtags, [
+                        'Camera:GPSZAccuracy',
+                        'GPSZAccuracy'
+                    ], float)
+            except Exception as e:
+                log.WARNING("Cannot read XMP tags for %s: %s" % (self.filename, str(e)))
 
             # Account for over-estimation
             if self.gps_xy_stddev is not None:
@@ -610,7 +616,7 @@ class ODM_Photo:
         # Sanitize band name since we use it in folder paths
         self.band_name = re.sub('[^A-Za-z0-9]+', '', self.band_name)
 
-        self.compute_focal(tags, focal_xtags)
+        self.compute_focal(tags, merged_xtags)
         self.compute_opk()
 
     def compute_focal(self, tags, xtags):
