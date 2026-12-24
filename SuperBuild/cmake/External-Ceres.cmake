@@ -8,10 +8,10 @@ ExternalProject_Add(${_proj_name}
   STAMP_DIR         ${_SB_BINARY_DIR}/stamp
   #--Download step--------------
   DOWNLOAD_DIR      ${SB_DOWNLOAD_DIR}
-  # GitHub first: ceres-solver.org timed out on the GitHub-hosted runners
-  # and failed every release build. CMake tries the URLs in order.
+  # GitHub only: the archive of the same version on ceres-solver.org has
+  # other bytes, so the pinned hash would always refuse it.
   URL               https://github.com/ceres-solver/ceres-solver/archive/refs/tags/2.2.0.tar.gz
-                    http://ceres-solver.org/ceres-solver-2.2.0.tar.gz
+  URL_HASH          SHA256=12efacfadbfdc1bbfa203c236e96f4d3c210bed96994288b3ff0c8e7c6f350d4
   DOWNLOAD_NAME     ceres-solver-2.2.0.tar.gz
   #--Update/Patch step----------
   UPDATE_COMMAND    ""

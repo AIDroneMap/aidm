@@ -269,12 +269,7 @@ def merge(input_point_cloud_files, output_file, rerun=False):
         log.WARNING("Removing previous point cloud: %s" % output_file)
         os.remove(output_file)
 
-    kwargs = {
-        'all_inputs': " ".join(map(double_quote, input_point_cloud_files)),
-        'output': output_file
-    }
-
-    system.run('lasmerge -i {all_inputs} -o "{output}"'.format(**kwargs))
+    system.run(['lasmerge', '-i'] + input_point_cloud_files + ['-o', output_file])
    
 
 def fast_merge_ply(input_point_cloud_files, output_file):

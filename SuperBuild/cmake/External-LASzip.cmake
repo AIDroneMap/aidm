@@ -9,6 +9,7 @@ ExternalProject_Add(${_proj_name}
   #--Download step--------------
   DOWNLOAD_DIR      ${SB_DOWNLOAD_DIR}/${_proj_name}
   URL               https://github.com/LASzip/LASzip/archive/0069c42307183c49744f1eb170f7032a8cf6a9db.zip
+  URL_HASH          SHA256=af8485a2c6aa34d9310490d1d29af4110880290709b342070c7cd7e9f84bdb59
   #--Update/Patch step----------
   UPDATE_COMMAND    ""
   #--Configure step-------------

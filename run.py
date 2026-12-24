@@ -18,6 +18,8 @@ from modules import io
 from modules.progress import progressbc
 from modules.utils import get_processing_results_paths, rm_r
 from modules.arghelpers import args_to_dict, save_opts, find_rerun_stage
+from modules.journal import RunJournal
+from modules.osfm import OSFMContext
 
 from stages.odm_app import ODMApp
 
@@ -36,10 +38,18 @@ if __name__ == '__main__':
         exit(1)
 
     opts_json = os.path.join(args.project_path, "options.json")
-    auto_rerun_stage, opts_diff = find_rerun_stage(opts_json, args, config.rerun_stages, config.processopts)
+    journal = RunJournal(args.project_path, config.processopts)
+    split_input = journal.split_input or OSFMContext(os.path.join(args.project_path, "opensfm")).split_input()
+    changed_stages = []
+    auto_rerun_stage, opts_diff = find_rerun_stage(opts_json, args, config.rerun_stages, config.processopts, journal.options)
     if auto_rerun_stage is not None and len(auto_rerun_stage) > 0:
         log.INFO("Rerunning from: %s" % auto_rerun_stage[0])
-        args.rerun_from = auto_rerun_stage
+        if split_input is None:
+            args.rerun_from = auto_rerun_stage
+        else:
+            # A rerun of opensfm deletes its folder, and a submodel cannot
+            # make again what its split job put there
+            changed_stages = auto_rerun_stage
 
     # Print args
     args_dict = args_to_dict(args)
@@ -48,6 +58,15 @@ if __name__ == '__main__':
         log.INFO('%s: %s%s' % (k, args_dict[k], ' [changed]' if k in opts_diff else ''))
     log.INFO('==============')
     
+
+    # Before anything is deleted or written, so that a stop is noticed from here on
+    if args.rerun_all:
+        rerun = config.processopts
+    elif args.rerun:
+        rerun = [args.rerun]
+    else:
+        rerun = args.rerun_from or []
+    journal.start(args, rerun, changed_stages, split_input)
 
     # If user asks to rerun everything, delete all of the existing progress directories.
     if args.rerun_all:
@@ -60,11 +79,12 @@ if __name__ == '__main__':
                   os.path.join(args.project_path, "submodels")]:
             rm_r(d)
 
-    app = ODMApp(args)
+    app = ODMApp(args, journal, bool(opts_diff))
     retcode = app.execute()
 
     if retcode == 0:
         save_opts(opts_json, args)
+        journal.close()
     
     # Do not show end message for local submodels runs
     if retcode == 0 and not "submodels" in args.project_path:

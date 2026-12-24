@@ -1,0 +1,46 @@
+# Fetches the archive of @name@ and checks its hash. Written by
+# PinnedArchives.cmake, run with cmake -P. A refused or damaged download is
+# tried again after each wait in the list, then the build stops here.
+cmake_minimum_required(VERSION 3.28)
+
+set(urls "@urls@")
+set(file "@file@")
+set(sha256 "@sha256@")
+
+if(EXISTS "${file}")
+    file(SHA256 "${file}" actual)
+    if(actual STREQUAL sha256)
+        return()
+    endif()
+endif()
+
+foreach(delay 0 @delays@)
+    if(delay GREATER 0)
+        message(STATUS "@name@: trying again in ${delay} seconds")
+        execute_process(COMMAND ${CMAKE_COMMAND} -E sleep ${delay})
+    endif()
+    foreach(url IN LISTS urls)
+        message(STATUS "@name@: downloading ${url}")
+        # A server that stops sending counts as a failure after a minute.
+        file(DOWNLOAD "${url}" "${file}.part" INACTIVITY_TIMEOUT 60 STATUS status LOG log)
+        list(GET status 0 code)
+        if(code EQUAL 0)
+            file(SHA256 "${file}.part" actual)
+            if(actual STREQUAL sha256)
+                file(RENAME "${file}.part" "${file}")
+                return()
+            endif()
+            set(reason "its SHA-256 is ${actual}, the recipe pins ${sha256}")
+        else()
+            list(GET status 1 reason)
+            # The HTTP status, which the reason does not name.
+            if(log MATCHES "returned error: ([0-9]+)")
+                string(APPEND reason " (HTTP ${CMAKE_MATCH_1})")
+            endif()
+        endif()
+        file(REMOVE "${file}.part")
+        message(STATUS "@name@: ${url} failed: ${reason}")
+    endforeach()
+endforeach()
+
+message(FATAL_ERROR "@name@: every attempt to download the archive failed. The last one: ${reason}")
