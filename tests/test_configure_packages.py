@@ -54,8 +54,8 @@ class TestConfigurePackages(unittest.TestCase):
         (("installruntimedeps",), "libspqr4", "runtime dependencies"),
         (("installreqs",), "libcgal-dev", "build dependencies"),
         (("installruntimedeps",), "tzdata", "tzdata package"),
-        (("installpackages", "GPU image packages", "ffmpeg", "libtbbmalloc2"),
-         "ffmpeg", "GPU image packages"),
+        (("installpackages", "GPU image packages", "libtbbmalloc2"),
+         "libtbbmalloc2", "GPU image packages"),
     )
 
     def test_install_that_fails_twice_refreshes_the_index_and_succeeds(self):
