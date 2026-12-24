@@ -253,6 +253,7 @@ class TestBandSizeAlignment(unittest.TestCase):
             ("half-ecc", (640, 480), (320, 240), (8.0, -5.0), "ecc", 1.0),
             ("thermal-ecc", (640, 480), (160, 120), (14.0, -9.0), "ecc", 1.5),
             ("larger-feat", (480, 360), (720, 540), (14.0, -9.0), "feat", 1.0),
+            ("larger-ecc", (160, 120), (320, 240), (4.0, -3.0), "ecc", 1.0),
             ("aspect-feat", (640, 480), (400, 240), (14.0, -9.0), "feat", 1.0),
             ("aspect-ecc", (640, 480), (240, 120), (14.0, -9.0), "ecc", 1.5),
             ("same-height-feat", (640, 480), (400, 480), (14.0, -9.0), "feat", 1.0),
@@ -266,6 +267,45 @@ class TestBandSizeAlignment(unittest.TestCase):
                 self.assertEqual(algo, expected_algo)
                 self.assertEqual(dimension, main_size)
                 self.assertLess(self.alignment_error(warp_matrix, dimension, band_size, shift), max_err)
+
+    def test_pixel_center_offset_with_rotation_scale_and_perspective(self):
+        mw, mh = 640, 480
+        bw, bh = 160, 120
+        sx, sy = mw / bw, mh / bh
+
+        def scene(x, y):
+            return (0.5
+                    + 0.18 * np.sin(2 * np.pi * x / 97.0) * np.cos(2 * np.pi * y / 83.0)
+                    + 0.15 * np.sin(2 * np.pi * (x + 0.7 * y) / 131.0)
+                    + 0.12 * np.cos(2 * np.pi * (0.6 * x - y) / 109.0)).astype(np.float32)
+
+        mx, my = np.meshgrid(np.arange(mw, dtype=np.float64), np.arange(mh, dtype=np.float64))
+        main_img = scene(mx, my)
+
+        m_main = np.vstack([cv2.getRotationMatrix2D(((mw - 1) / 2.0, (mh - 1) / 2.0), 8.0, 0.85), [0, 0, 1]])
+        h_true = np.linalg.inv(m_main)
+        h_true[2, 0] = 1.5e-4
+        h_true[2, 1] = -1.0e-4
+
+        bx, by = np.meshgrid(np.arange(bw, dtype=np.float64), np.arange(bh, dtype=np.float64))
+        p_in = np.dstack(((bx + 0.5) * sx - 0.5, (by + 0.5) * sy - 0.5))
+        p_scene = cv2.perspectiveTransform(p_in, h_true)
+        band_img = scene(p_scene[:, :, 0], p_scene[:, :, 1])
+
+        main_path = os.path.join(self.images, "main.TIF")
+        band_path = os.path.join(self.images, "band.TIF")
+        Image.fromarray((np.clip(main_img, 0, 1) * 60000).astype(np.uint16)).save(main_path)
+        Image.fromarray((np.clip(band_img, 0, 1) * 60000).astype(np.uint16)).save(band_path)
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            warp_matrix, dimension, algo = multispectral.compute_homography(band_path, main_path)
+
+        self.assertEqual(algo, "ecc")
+        self.assertEqual(dimension, (mw, mh))
+        pts = np.array([[[mw * x, mh * y]] for y in (0.25, 0.5, 0.75) for x in (0.25, 0.5, 0.75)], dtype=np.float64)
+        expected = cv2.perspectiveTransform(pts, h_true)
+        mapped = cv2.perspectiveTransform(pts, warp_matrix)
+        self.assertLess(float(np.linalg.norm(mapped - expected, axis=2).mean()), 0.25)
 
     def test_pick_match_uses_main_grid_for_smaller_band(self):
         main_size = (680, 520)
