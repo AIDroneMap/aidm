@@ -3,14 +3,12 @@ import fiona.crs
 import os
 import io
 import json
-import numpy as np
 from pyproj import CRS
 from modules.location import transformer
 from osgeo import ogr
 from modules.shots import get_origin
 
-def shots_convex_hull(reconstruction_json, reconstruction_offset=(0, 0)):
-    """Return the 2D convex hull geometry of camera positions with GPS, or None if fewer than three exist."""
+def compute_boundary_from_shots(reconstruction_json, buffer=0, reconstruction_offset=(0, 0)):
     if not os.path.isfile(reconstruction_json):
         raise IOError(reconstruction_json + " does not exist.")
 
@@ -34,107 +32,10 @@ def shots_convex_hull(reconstruction_json, reconstruction_offset=(0, 0)):
     if mp.GetGeometryCount() < 3:
         return None
 
-    return mp.ConvexHull()
-
-def compute_boundary_from_shots(reconstruction_json, buffer=0, reconstruction_offset=(0, 0)):
-    convexhull = shots_convex_hull(reconstruction_json, reconstruction_offset)
-    if convexhull is None:
-        return None
-
+    convexhull = mp.ConvexHull()
     boundary = convexhull.Buffer(buffer)
 
     return load_boundary(boundary.ExportToJson())
-
-def extent_contained_in_geometry(extent, geom):
-    """Return True when all four corners of extent intersect the convex geometry geom."""
-    for x in (extent['minx'], extent['maxx']):
-        for y in (extent['miny'], extent['maxy']):
-            p = ogr.Geometry(ogr.wkbPoint)
-            p.AddPoint_2D(x, y)
-            if not geom.Intersects(p):
-                return False
-    return True
-
-def _polygon_ring_coords(geom):
-    ring = geom.GetGeometryRef(0)
-    coords = np.asarray([(p[0], p[1]) for p in ring.GetPoints()], dtype=np.float64)
-    if len(coords) > 1 and np.array_equal(coords[0], coords[-1]):
-        coords = coords[:-1]
-    return coords
-
-def _convex_polygon_outside_mask(points, coords):
-    all_non_neg = np.ones(len(points), dtype=bool)
-    all_non_pos = np.ones(len(points), dtype=bool)
-    edge_count = len(coords)
-    for i in range(edge_count):
-        a = coords[i]
-        b = coords[(i + 1) % edge_count]
-        ab = b - a
-        cross = ab[0] * (points[:, 1] - a[1]) - ab[1] * (points[:, 0] - a[0])
-        all_non_neg &= cross >= 0.0
-        all_non_pos &= cross <= 0.0
-    return ~(all_non_neg | all_non_pos)
-
-def points_outside_convex_polygon(points, geom):
-    """Return the subset of (N, 2) points outside the convex polygon geom."""
-    if len(points) == 0:
-        return points
-    coords = _polygon_ring_coords(geom)
-    if len(coords) < 3:
-        return points
-    return points[_convex_polygon_outside_mask(points, coords)]
-
-def max_point_distance_from_geometry(points, geom):
-    """Return the largest XY distance from an (N, 2) float array of points to convex geometry geom."""
-    if len(points) == 0:
-        return 0.0
-
-    geom_type = ogr.GT_Flatten(geom.GetGeometryType())
-    if geom_type == ogr.wkbPoint:
-        vx, vy = geom.GetX(), geom.GetY()
-        dx = points[:, 0] - vx
-        dy = points[:, 1] - vy
-        return float(np.sqrt(np.max(dx * dx + dy * dy)))
-
-    if geom_type == ogr.wkbLineString:
-        coords = np.asarray([(p[0], p[1]) for p in geom.GetPoints()], dtype=np.float64)
-        closed = False
-    elif geom_type == ogr.wkbPolygon:
-        coords = _polygon_ring_coords(geom)
-        closed = True
-    else:
-        raise ValueError("Unsupported geometry type: %s" % geom.GetGeometryName())
-
-    if len(coords) == 0:
-        return 0.0
-    if len(coords) == 1:
-        dx = points[:, 0] - coords[0, 0]
-        dy = points[:, 1] - coords[0, 1]
-        return float(np.sqrt(np.max(dx * dx + dy * dy)))
-
-    edge_count = len(coords) if closed else len(coords) - 1
-    edges = [(coords[i], coords[(i + 1) % len(coords)]) for i in range(edge_count)]
-
-    if closed and len(coords) >= 3:
-        outside = points[_convex_polygon_outside_mask(points, coords)]
-        if len(outside) == 0:
-            return 0.0
-    else:
-        outside = points
-
-    min_dist_sq = np.full(len(outside), np.inf, dtype=np.float64)
-    for a, b in edges:
-        ab = b - a
-        ab_sq = float(np.dot(ab, ab))
-        if ab_sq == 0.0:
-            diff = outside - a
-        else:
-            t = np.clip((outside - a) @ ab / ab_sq, 0.0, 1.0)
-            diff = outside - (a + t[:, None] * ab)
-        dist_sq = diff[:, 0] * diff[:, 0] + diff[:, 1] * diff[:, 1]
-        np.minimum(min_dist_sq, dist_sq, out=min_dist_sq)
-
-    return float(np.sqrt(np.max(min_dist_sq)))
 
 def load_boundary(boundary_json, reproject_to_proj4=None):
     if not isinstance(boundary_json, str):

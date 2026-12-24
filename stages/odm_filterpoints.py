@@ -7,13 +7,7 @@ from modules import context
 from modules import point_cloud
 from modules import types
 from modules import gsd
-from modules.boundary import (
-    boundary_offset,
-    compute_boundary_from_shots,
-    extent_contained_in_geometry,
-    load_boundary,
-    shots_convex_hull,
-)
+from modules.boundary import boundary_offset, compute_boundary_from_shots
 
 OUTLIER_DISTANCE_HEIGHT_FACTOR = 10.0
 OUTLIER_DISTANCE_MIN_METERS = 200.0
@@ -33,30 +27,20 @@ class ODMFilterPoints(types.ODM_Stage):
 
             self.compute_boundary(args, outputs)
 
-            limit_boundary = None
-            limit_distance = None
-            limit_hull = None
-            limit_reach_before = None
-
             filter_boundary = boundary_offset(outputs.get('boundary'), reconstruction.get_proj_offset())
-            if filter_boundary is None and reconstruction.is_georeferenced() and os.path.exists(inputPointCloud):
+            limit_distance = None
+            if filter_boundary is None and reconstruction.is_georeferenced():
                 flight_height = gsd.opensfm_reconstruction_flight_height(tree.opensfm_reconstruction)
                 if flight_height is not None:
-                    hull = shots_convex_hull(tree.opensfm_reconstruction)
-                    if hull is not None:
-                        limit_distance = max(OUTLIER_DISTANCE_MIN_METERS, OUTLIER_DISTANCE_HEIGHT_FACTOR * flight_height)
-                        limit_geom = hull.Buffer(limit_distance)
-                        input_extent = point_cloud.get_extent(inputPointCloud)
-                        if not extent_contained_in_geometry(input_extent, limit_geom):
-                            limit_reach_before = point_cloud.max_distance_from_geometry(
-                                inputPointCloud,
-                                hull,
-                                outside_geom=limit_geom,
-                            )
-                            if limit_reach_before is not None:
-                                limit_boundary = load_boundary(limit_geom.ExportToJson())
-                                limit_hull = hull
-                                filter_boundary = limit_boundary
+                    limit_distance = max(OUTLIER_DISTANCE_MIN_METERS, OUTLIER_DISTANCE_HEIGHT_FACTOR * flight_height)
+                    filter_boundary = compute_boundary_from_shots(tree.opensfm_reconstruction, limit_distance)
+                    if filter_boundary is not None:
+                        log.INFO(
+                            "Leaving out points more than %.0f m from the camera area. "
+                            "Use --boundary to set the area by hand." % limit_distance
+                        )
+                    else:
+                        limit_distance = None
 
             point_cloud.filter(inputPointCloud, tree.filtered_point_cloud, tree.filtered_point_cloud_stats,
                                 standard_deviation=args.pc_filter, 
@@ -70,21 +54,9 @@ class ODMFilterPoints(types.ODM_Stage):
                 extra_msg = ''
                 if 'boundary' in outputs:
                     extra_msg = '. Also, since you used a boundary setting, make sure that the boundary polygon you specified covers the reconstruction area correctly.'
-                elif limit_boundary is not None:
+                elif limit_distance is not None:
                     extra_msg = '. Also, no points remained within %.0f m of the camera area. Check the camera positions or set --boundary by hand.' % limit_distance
                 raise system.ExitException("Uh oh! We ended up with an empty point cloud. This means that the reconstruction did not succeed. Have you followed best practices for data acquisition? See https://docs.webodm.org/flying-tips/%s" % extra_msg)
-
-            if limit_reach_before is not None:
-                reach_after = point_cloud.max_distance_from_geometry(
-                    tree.filtered_point_cloud,
-                    limit_hull,
-                ) or 0.0
-                log.WARNING(
-                    "Dropped points more than %.0f m from the camera area "
-                    "(cloud reached %.0f m away, now %.0f m). "
-                    "Use --boundary to set the area by hand."
-                    % (limit_distance, limit_reach_before, reach_after)
-                )
         else:
             log.WARNING('Found a valid point cloud file in: %s' %
                             tree.filtered_point_cloud)

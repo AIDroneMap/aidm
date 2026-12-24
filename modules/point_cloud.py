@@ -1,5 +1,4 @@
 import os, sys, shutil, tempfile, math, json
-import numpy as np
 from modules import system
 from modules import log
 from modules import context
@@ -8,12 +7,7 @@ from modules import entwine
 from modules import io
 from modules.concurrency import parallel_map
 from modules.utils import double_quote
-from modules.boundary import (
-    as_polygon,
-    as_geojson,
-    max_point_distance_from_geometry,
-    points_outside_convex_polygon,
-)
+from modules.boundary import as_polygon, as_geojson
 from modules.dem.pdal import run_pipeline
 from modules.opc import classify
 from modules.dem import commands
@@ -196,105 +190,6 @@ def get_extent(input_point_cloud):
             
     os.remove(json_file)
     return bounds
-
-
-_PLY_SCALAR_DTYPES = {
-    'char': 'i1', 'int8': 'i1',
-    'uchar': 'u1', 'uint8': 'u1',
-    'short': 'i2', 'int16': 'i2',
-    'ushort': 'u2', 'uint16': 'u2',
-    'int': 'i4', 'int32': 'i4',
-    'uint': 'u4', 'uint32': 'u4',
-    'float': 'f4', 'float32': 'f4',
-    'double': 'f8', 'float64': 'f8',
-}
-
-
-def _iter_ply_xy_chunks(input_ply, chunk_size=1000000):
-    """Yield (N, 2) float64 XY arrays from an ASCII or binary PLY file without temp files."""
-    with open(input_ply, 'rb') as f:
-        fmt = None
-        vertex_count = 0
-        in_vertex = False
-        props = []
-        while True:
-            raw_line = f.readline()
-            if not raw_line:
-                raise IOError("Cannot find end_header field in %s" % input_ply)
-            line = raw_line.decode('ascii', errors='replace').strip()
-            parts = line.split()
-            if not parts:
-                continue
-            head = parts[0].lower()
-            if head == 'end_header':
-                break
-            if head == 'format' and len(parts) >= 2:
-                fmt = parts[1].lower()
-            elif head == 'element' and len(parts) >= 3:
-                in_vertex = parts[1].lower() == 'vertex'
-                if in_vertex:
-                    vertex_count = int(parts[2])
-            elif head == 'property' and in_vertex:
-                if len(parts) < 3 or parts[1].lower() == 'list':
-                    raise ValueError("Unsupported vertex property in %s: %s" % (input_ply, line))
-                props.append((parts[2], parts[1].lower()))
-
-        if vertex_count == 0:
-            return
-
-        names = [name.lower() for name, _ in props]
-        x_idx = names.index('x')
-        y_idx = names.index('y')
-
-        if fmt in ('binary_little_endian', 'binary_big_endian'):
-            endian = '<' if fmt == 'binary_little_endian' else '>'
-            dtype = np.dtype([(name, endian + _PLY_SCALAR_DTYPES[ptype]) for name, ptype in props])
-            x_name = props[x_idx][0]
-            y_name = props[y_idx][0]
-            remaining = vertex_count
-            while remaining > 0:
-                count = min(remaining, chunk_size)
-                arr = np.fromfile(f, dtype=dtype, count=count)
-                if arr.size != count:
-                    raise IOError("Truncated PLY data in %s" % input_ply)
-                yield np.column_stack((arr[x_name], arr[y_name])).astype(np.float64, copy=False)
-                remaining -= count
-        elif fmt == 'ascii':
-            remaining = vertex_count
-            while remaining > 0:
-                count = min(remaining, chunk_size)
-                coords = []
-                while len(coords) < count:
-                    raw_line = f.readline()
-                    if not raw_line:
-                        raise IOError("Truncated PLY data in %s" % input_ply)
-                    parts = raw_line.split()
-                    if not parts:
-                        continue
-                    coords.append((float(parts[x_idx]), float(parts[y_idx])))
-                yield np.asarray(coords, dtype=np.float64)
-                remaining -= count
-        else:
-            raise ValueError("Unsupported PLY format in %s: %s" % (input_ply, fmt))
-
-
-def max_distance_from_geometry(input_point_cloud, geom, outside_geom=None, chunk_size=1000000):
-    """Return the largest XY distance from any point in input_point_cloud to geom.
-
-    Reads the PLY file directly in chunks with no temporary files. When
-    outside_geom (a convex polygon) is given, consider only points outside it.
-    Return None when no points match.
-    """
-    max_dist = None
-    for pts in _iter_ply_xy_chunks(input_point_cloud, chunk_size=chunk_size):
-        if outside_geom is not None:
-            pts = points_outside_convex_polygon(pts, outside_geom)
-            if len(pts) == 0:
-                continue
-        dist = max_point_distance_from_geometry(pts, geom)
-        if max_dist is None or dist > max_dist:
-            max_dist = dist
-    return max_dist
 
 
 def merge(input_point_cloud_files, output_file, rerun=False):
