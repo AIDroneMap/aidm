@@ -151,6 +151,49 @@ def opensfm_reconstruction_gsds(reconstruction_json, use_all_shots=False):
                                                             camera['width']))
     return gsds
 
+def opensfm_reconstruction_flight_height(reconstruction_json, use_all_shots=False):
+    """Estimate the median height of camera positions above nearby points.
+
+    Reads the OpenSfM reconstruction JSON and returns the flight height in
+    metres, or None when fewer than three points exist, no matching shot has a
+    position, or the median height is zero or not finite.
+    """
+    if not os.path.isfile(reconstruction_json):
+        raise IOError(reconstruction_json + " does not exist.")
+
+    with open(reconstruction_json) as f:
+        data = json.load(f)
+
+    reconstruction = data[0]
+    points = np.array([reconstruction['points'][pointId]['coordinates'] for pointId in reconstruction.get('points', {})])
+    if points.ndim != 2 or points.shape[1] != 3 or len(points) < 3:
+        return None
+
+    tree = spatial.cKDTree(points[:, :2])
+    k = min(9, len(points))
+
+    heights = []
+    for shot_image in reconstruction.get('shots', {}):
+        shot = reconstruction['shots'][shot_image]
+        if use_all_shots or shot.get('gps_accuracy', [999999])[0] < 999999:
+            shot_origin = get_origin(shot)
+            _, neighbors = tree.query(shot_origin[:2], k=k)
+            ground_height = np.median(points[np.atleast_1d(neighbors), 2])
+            heights.append(shot_origin[2] - ground_height)
+
+    if not heights:
+        return None
+
+    flight_height = float(np.median(heights))
+    if not math.isfinite(flight_height) or flight_height == 0:
+        return None
+    if flight_height < 0:
+        log.WARNING("Negative flight height estimated, this might indicate a flipped Z-axis.")
+        return abs(flight_height)
+
+    return flight_height
+
+
 def calculate_gsd(sensor_width, flight_height, focal_length, image_width):
     """
     :param sensor_width in millimeters

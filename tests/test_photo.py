@@ -1,8 +1,12 @@
 import io
+import json
+import os
 import struct
+import tempfile
 import unittest
 
-from modules.photo import ODM_Photo, JXL_SIGNATURE, find_jxl_exif, read_exif_tags
+from modules.photo import ODM_Photo, JXL_SIGNATURE, find_jxl_exif, read_exif_tags, sanitize_band_name
+from stages.dataset import load_images_database
 
 JXL_ASSET = "tests/assets/test_0001.jxl"
 
@@ -98,6 +102,31 @@ class TestFindJxlExif(unittest.TestCase):
     def test_tiff_offset_past_payload(self):
         data = container(box(b'Exif', struct.pack('>I', 1000) + TIFF))
         self.assertIsNone(self.find(data))
+
+
+class TestBandName(unittest.TestCase):
+    def test_sanitize_band_name(self):
+        for raw, expected in (
+            ("RGB", "RGB"),
+            ("Red/../Evil", "RedEvil"),
+            ("Near IR $1 (a)", "NearIR1a"),
+            ("../`id`", "id"),
+            ("", ""),
+        ):
+            with self.subTest(raw=raw):
+                self.assertEqual(sanitize_band_name(raw), expected)
+
+    def test_load_images_database_sanitizes_band_names(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = os.path.join(tmp, "images.json")
+            with open(db, "w", encoding="utf-8") as f:
+                json.dump([
+                    {"filename": "a.tif", "band_name": "Red/../$1 (a)"},
+                    {"filename": "b.tif", "band_name": "RGB"},
+                    {"filename": "c.tif", "band_name": "../escape"},
+                ], f)
+            photos = load_images_database(db)
+            self.assertEqual([p.band_name for p in photos], ["Red1a", "RGB", "escape"])
 
 
 if __name__ == '__main__':
