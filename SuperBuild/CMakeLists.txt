@@ -331,9 +331,14 @@ externalproject_add(dem2mesh
     GIT_TAG           623c8536941175c630fabe4f1352ddc314d98120
     PREFIX            ${SB_BINARY_DIR}/dem2mesh
     SOURCE_DIR        ${SB_SOURCE_DIR}/dem2mesh
+    # The pinned source crashes on some DSMs (#34). The patch says what it repairs.
+    PATCH_COMMAND     "${PYTHON_EXE_PATH}" "${SB_ROOT_DIR}/../docker/patch_dem2mesh.py" "<SOURCE_DIR>"
     CMAKE_ARGS        -DCMAKE_INSTALL_PREFIX:PATH=${SB_INSTALL_DIR}
                       ${WIN32_GDAL_ARGS}
                       ${APPLE_CMAKE_ARGS}
+    # Runs after the install step, on the installed program.
+    TEST_COMMAND      "${PYTHON_EXE_PATH}" "${SB_ROOT_DIR}/dem2mesh/check.py"
+                      "${SB_INSTALL_DIR}/bin/dem2mesh${CMAKE_EXECUTABLE_SUFFIX}"
 )
 
 externalproject_add(dem2points
