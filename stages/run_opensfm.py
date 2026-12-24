@@ -168,9 +168,9 @@ class ODMOpenSfMStage(types.ODM_Stage):
             if photo.band_name == primary_band_name:
                 return image
 
-            ainfo = alignment_info.get(photo.band_name)
-            if ainfo is not None:
-                return multispectral.align_image(image, ainfo['warp_matrix'], ainfo['dimension'])
+            align = alignment_info.get(photo.band_name)
+            if align is not None:
+                return align(photo, image)
             else:
                 log.WARNING("Cannot align %s, no alignment matrix could be computed. Band alignment quality might be affected." % (shot_id))
                 return image
@@ -203,7 +203,7 @@ class ODMOpenSfMStage(types.ODM_Stage):
                 s2p, p2s = multispectral.compute_band_maps(reconstruction.multi_camera, primary_band_name)
                 
                 if not args.skip_band_alignment:
-                    alignment_info = multispectral.compute_alignment_matrices(reconstruction.multi_camera, primary_band_name, tree.dataset_raw, s2p, p2s, max_concurrency=args.max_concurrency)
+                    alignment_info = multispectral.compute_band_alignment(reconstruction.multi_camera, primary_band_name, tree.dataset_raw, s2p, max_concurrency=args.max_concurrency)
                 else:
                     log.WARNING("Skipping band alignment")
                     alignment_info = {}

@@ -14,9 +14,9 @@ class TestRerunStages(unittest.TestCase):
     def tearDown(self):
         config.args = self._saved_args
 
-    def _parse(self, extra_args=None):
+    def _parse(self, extra_args=None, project_path='/datasets'):
         parser = argparse.ArgumentParser()
-        argv = ['--project-path', '/datasets'] + (extra_args or [])
+        argv = ['--project-path', project_path] + (extra_args or [])
         args = config.config(argv, parser=parser)
         return parser, args
 
@@ -81,6 +81,141 @@ class TestRerunStages(unittest.TestCase):
                         config.processopts.index(expected_stage):
                     ]
                     self.assertEqual(rerun_from, expected_stages)
+                    self.assertTrue(diff)
+
+    def test_find_rerun_stage_for_split_and_image_groups(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            opts_json = os.path.join(tmpdir, 'options.json')
+            plain_project = os.path.join(tmpdir, 'plain')
+            groups_project = os.path.join(tmpdir, 'with_groups')
+            os.makedirs(plain_project)
+            os.makedirs(groups_project)
+
+            project_groups_file = os.path.join(groups_project, 'image_groups.txt')
+            with open(project_groups_file, 'w', encoding='utf-8') as f:
+                f.write('img_0.jpg group_0\n')
+
+            external_groups_file = os.path.join(tmpdir, 'groups.txt')
+            with open(external_groups_file, 'w', encoding='utf-8') as f:
+                f.write('img_0.jpg group_0\n')
+
+            from_dataset = config.processopts[config.processopts.index('dataset'):]
+            # --dtm enables --pc-classify, which is read at odm_georeferencing
+            from_georef = config.processopts[config.processopts.index('odm_georeferencing'):]
+            from_opensfm = config.processopts[config.processopts.index('opensfm'):]
+
+            cases = [
+                (
+                    'split option with changed dtm',
+                    plain_project,
+                    ['--split', '100'],
+                    ['--split', '100', '--dtm'],
+                    from_dataset,
+                ),
+                (
+                    'split-image-groups option with changed dtm',
+                    plain_project,
+                    ['--split-image-groups', external_groups_file],
+                    ['--split-image-groups', external_groups_file, '--dtm'],
+                    from_dataset,
+                ),
+                (
+                    'split-image-groups option with changed feature quality',
+                    plain_project,
+                    ['--split-image-groups', external_groups_file],
+                    ['--split-image-groups', external_groups_file, '--feature-quality', 'medium'],
+                    from_dataset,
+                ),
+                (
+                    'project image_groups.txt with changed dtm',
+                    groups_project,
+                    [],
+                    ['--dtm'],
+                    from_dataset,
+                ),
+                (
+                    'project image_groups.txt with changed feature quality',
+                    groups_project,
+                    [],
+                    ['--feature-quality', 'medium'],
+                    from_dataset,
+                ),
+                (
+                    'unsplit project with changed dtm',
+                    plain_project,
+                    [],
+                    ['--dtm'],
+                    from_georef,
+                ),
+                (
+                    'unsplit project with changed feature quality',
+                    plain_project,
+                    [],
+                    ['--feature-quality', 'medium'],
+                    from_opensfm,
+                ),
+                (
+                    'unchanged split-image-groups option',
+                    plain_project,
+                    ['--split-image-groups', external_groups_file],
+                    ['--split-image-groups', external_groups_file],
+                    None,
+                ),
+                (
+                    'unchanged project image_groups.txt',
+                    groups_project,
+                    [],
+                    [],
+                    None,
+                ),
+            ]
+
+            for label, project_path, base_extra, new_extra, expected in cases:
+                with self.subTest(case=label, source='options.json'):
+                    _, base_args = self._parse(base_extra, project_path=project_path)
+                    arghelpers.save_opts(opts_json, base_args)
+                    _, new_args = self._parse(new_extra, project_path=project_path)
+
+                    rerun_from, diff = arghelpers.find_rerun_stage(
+                        opts_json,
+                        new_args,
+                        config.rerun_stages,
+                        config.processopts,
+                    )
+                    self.assertEqual(rerun_from, expected)
+                    if expected is None:
+                        self.assertEqual(diff, {})
+                    else:
+                        self.assertTrue(diff)
+
+            # Previous options from the journal after a stopped run
+            for label, project_path, base_extra, new_extra in [
+                (
+                    'journal prev_args with split-image-groups option',
+                    plain_project,
+                    ['--split-image-groups', external_groups_file],
+                    ['--split-image-groups', external_groups_file, '--dtm'],
+                ),
+                (
+                    'journal prev_args with project image_groups.txt',
+                    groups_project,
+                    [],
+                    ['--dtm'],
+                ),
+            ]:
+                with self.subTest(case=label):
+                    missing_opts = os.path.join(tmpdir, 'missing.json')
+                    _, base_args = self._parse(base_extra, project_path=project_path)
+                    _, new_args = self._parse(new_extra, project_path=project_path)
+
+                    rerun_from, diff = arghelpers.find_rerun_stage(
+                        missing_opts,
+                        new_args,
+                        config.rerun_stages,
+                        config.processopts,
+                        prev_args=arghelpers.args_to_dict(base_args),
+                    )
+                    self.assertEqual(rerun_from, from_dataset)
                     self.assertTrue(diff)
 
 
