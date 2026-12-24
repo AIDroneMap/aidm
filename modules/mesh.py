@@ -42,7 +42,8 @@ def create_25dmesh(inPointCloud, outMesh, radius_steps=["0.05"], dsm_resolution=
         mesh = screened_poisson_reconstruction(dsm_points, outMesh, depth=depth, 
                                     samples=samples, 
                                     maxVertexCount=maxVertexCount, 
-                                    threads=max(1, available_cores - 1)), # poissonrecon can get stuck on some machines if --threads == all cores
+                                    threads=max(1, available_cores - 1),
+                                    is_25d=True), # poissonrecon can get stuck on some machines if --threads == all cores
     else:
         raise 'Not a valid method: ' + method
 
@@ -133,7 +134,8 @@ def dem_to_mesh_gridded(inGeotiff, outMesh, maxVertexCount, maxConcurrency=1):
     return outMesh
 
 
-def screened_poisson_reconstruction(inPointCloud, outMesh, depth = 8, samples = 1, maxVertexCount=100000, pointWeight=4, threads=context.num_cores):
+def screened_poisson_reconstruction(inPointCloud, outMesh, depth = 8, samples = 1, maxVertexCount=100000, pointWeight=4, threads=context.num_cores, is_25d=False):
+    """Run PoissonRecon (retrying once serially on failure) and clean up with ReconstructMesh."""
 
     mesh_path, mesh_filename = os.path.split(outMesh)
     # mesh_path = path/to
@@ -165,6 +167,7 @@ def screened_poisson_reconstruction(inPointCloud, outMesh, depth = 8, samples = 
         }
 
         # Run PoissonRecon
+        last_error = None
         try:
             system.run('"{bin}" --in "{infile}" '
                     '--out "{outfile}" '
@@ -176,6 +179,7 @@ def screened_poisson_reconstruction(inPointCloud, outMesh, depth = 8, samples = 
                     '--tempDir "{tempdir}" '
                     '--confidence'.format(**poissonReconArgs), env_vars={'OMP_NUM_THREADS': int(threads)})
         except Exception as e:
+            last_error = e
             log.WARNING(str(e))
             
         if os.path.isfile(outMeshDirty):
@@ -190,6 +194,21 @@ def screened_poisson_reconstruction(inPointCloud, outMesh, depth = 8, samples = 
             log.WARNING("PoissonRecon failed with %s threads, let's retry with 1..." % threads)
             threads = 1
 
+    if not os.path.isfile(outMeshDirty):
+        if last_error is not None:
+            detail = "PoissonRecon failed: %s" % last_error
+        else:
+            detail = "PoissonRecon exited with code 0 without writing a mesh"
+        if is_25d:
+            raise system.ExitException(
+                "The 2.5D mesh failed. %s (--mesh-octree-depth %s). "
+                "Lower --mesh-octree-depth, or run without --fast-orthophoto." % (detail, depth)
+            )
+        raise system.ExitException(
+            "The 3D mesh failed. %s (--mesh-octree-depth %s). "
+            "Lower --mesh-octree-depth, or skip the 3D model with --skip-3dmodel. "
+            "Remove --use-3dmesh first if it is set." % (detail, depth)
+        )
 
     # Cleanup and reduce vertex count if necessary
     cleanupArgs = {

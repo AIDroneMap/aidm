@@ -13,7 +13,7 @@ from modules.cropper import Cropper
 from modules.remote import LocalRemoteExecutor
 from modules.shots import merge_geojson_shots, merge_cameras
 from modules import point_cloud
-from modules.utils import double_quote, add_raster_meta_tags
+from modules.utils import add_raster_meta_tags
 from modules.tiles.tiler import generate_dem_tiles
 from modules.cogeo import convert_to_cogeo
 from modules import multispectral
@@ -186,7 +186,7 @@ class ODMSplitStage(types.ODM_Stage):
                         argv = get_submodel_argv(args, tree.submodels_path, sp_octx.name())
 
                         # Re-run the ODX toolchain on the submodel
-                        system.run(" ".join(map(double_quote, map(str, argv))), env_vars=os.environ.copy())
+                        system.run_submodel(argv)
                 else:
                     lre.set_projects([os.path.abspath(os.path.join(p, "..")) for p in submodel_paths])
                     lre.run_toolchain()

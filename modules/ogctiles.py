@@ -32,9 +32,9 @@ def build_textured_model(input_obj, output_path, reference_lla = None, model_bou
         try:
             with open(reference_lla) as f:
                 reference_lla = json.loads(f.read())
-                lat = reference_lla['latitude']
-                lon = reference_lla['longitude']
-                alt = reference_lla['altitude']
+                lat = float(reference_lla['latitude'])
+                lon = float(reference_lla['longitude'])
+                alt = float(reference_lla['altitude'])
         except Exception as e:
             log.WARNING("Cannot read %s: %s" % (reference_lla, str(e)))
 
