@@ -64,6 +64,14 @@ class GeoFile:
 
 
 class GeoEntry:
+    """
+    One line of a geolocation file.
+
+    Yaw, pitch and roll are in degrees, in the conventions of ODM_Photo.
+    Yaw: 0 is the top of the image to the north, 90 to the east. Pitch: 0 is a
+    camera that looks straight down, 90 one that looks at the horizon. Roll:
+    0 is level, positive has the right side of the camera down.
+    """
     def __init__(self, filename, x, y, z, yaw=None, pitch=None, roll=None, horizontal_accuracy=None, vertical_accuracy=None, extras=None):
         self.filename = filename
         self.x = x

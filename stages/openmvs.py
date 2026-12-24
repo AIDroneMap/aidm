@@ -13,6 +13,8 @@ from modules.multispectral import get_primary_band_name
 from modules.point_cloud import fast_merge_ply
 
 class ODMOpenMVSStage(types.ODM_Stage):
+    writes = ["opensfm/undistorted/openmvs"]
+
     def process(self, args, outputs):
         # get inputs
         tree = outputs['tree']
@@ -125,7 +127,6 @@ class ODMOpenMVSStage(types.ODM_Stage):
                     raise e
 
             self.update_progress(85)
-            files_to_remove = []
             scene_dense = os.path.join(tree.openmvs, 'scene_dense.mvs')
 
             if pc_tile:
@@ -159,7 +160,6 @@ class ODMOpenMVSStage(types.ODM_Stage):
                     scene_ply = p + "_dense_dense_filtered.ply"
                     scene_dense_mvs = p + "_dense.mvs"
 
-                    files_to_remove += [scene_ply, sf, scene_dense_mvs, scene_ply_unfiltered]
                     scene_ply_files.append(scene_ply)
 
                     if not io.file_exists(scene_ply) or self.rerun():
@@ -240,18 +240,28 @@ class ODMOpenMVSStage(types.ODM_Stage):
                     skip_filtering()
 
             self.update_progress(95)
-
-            if args.optimize_disk_space:
-                files = [scene_dense,
-                         os.path.join(tree.openmvs, 'scene_dense.ply'),
-                         os.path.join(tree.openmvs, 'scene_dense_dense_filtered.mvs'),
-                         octx.path("undistorted", "tracks.csv"),
-                         octx.path("undistorted", "reconstruction.json")
-                        ] + files_to_remove
-                for f in files:
-                    if os.path.exists(f):
-                        os.remove(f)
-                shutil.rmtree(depthmaps_dir)
         else:
             log.WARNING('Found a valid OpenMVS reconstruction file in: %s' %
                             tree.openmvs_model)
+
+    def free_disk_space(self, args, outputs):
+        tree = outputs['tree']
+        octx = OSFMContext(tree.opensfm)
+
+        files = [os.path.join(tree.openmvs, 'scene_dense.mvs'),
+                 os.path.join(tree.openmvs, 'scene_dense.ply'),
+                 os.path.join(tree.openmvs, 'scene_dense_dense_filtered.mvs'),
+                 octx.path("undistorted", "tracks.csv"),
+                 octx.path("undistorted", "reconstruction.json")]
+
+        # Sub-scenes
+        for suffix in [".mvs", "_dense.mvs", "_dense.ply", "_dense_dense_filtered.ply"]:
+            files += glob.glob(os.path.join(glob.escape(tree.openmvs), "scene_[0-9][0-9][0-9][0-9]" + suffix))
+
+        for f in files:
+            if os.path.exists(f):
+                os.remove(f)
+
+        depthmaps_dir = os.path.join(tree.openmvs, "depthmaps")
+        if io.dir_exists(depthmaps_dir):
+            shutil.rmtree(depthmaps_dir)
