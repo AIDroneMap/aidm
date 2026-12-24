@@ -9,6 +9,7 @@ from modules import log
 from modules import io
 from modules import system
 from modules import multispectral
+from modules import journal
 
 from modules.progress import progressbc
 from modules.photo import ODM_Photo
@@ -412,6 +413,19 @@ class ODM_Tree(object):
 
 
 class ODM_Stage:
+    # What the stage writes: glob patterns relative to the project folder.
+    # After a stop these are deleted before the stage runs again.
+    writes = []
+
+    # True for a stage that records steps, to keep them after a stop
+    has_steps = False
+
+    # RunJournal of the run. Without one the stage goes by the files it finds.
+    journal = None
+
+    # True if the options are not those of the run that was stopped
+    options_changed = False
+
     def __init__(self, name, args, progress=0.0, **params):
         self.name = name
         self.args = args
@@ -435,13 +449,53 @@ class ODM_Stage:
                      (self.args.rerun_all) or \
                      (self.args.rerun_from is not None and self.name in self.args.rerun_from)
     
+    def path(self, *paths):
+        return os.path.join(self.args.project_path, *paths)
+
+    def is_finished(self):
+        """
+        Did a run that was stopped later finish this stage?
+        """
+        return self.journal is not None and self.journal.is_finished(self.name)
+
+    def discard(self):
+        """
+        Delete everything the stage wrote. A stop in the middle is harmless,
+        the next start calls this again.
+        """
+        journal.remove_all(self.args.project_path, self.writes)
+
+    def pass_over(self, args, outputs):
+        """
+        Called in place of process() for a finished stage: hand to the next
+        stages what they expect from this one
+        """
+
+    def free_disk_space(self, args, outputs):
+        """
+        Delete the files no later stage needs, for --optimize-disk-space.
+        Called when the stage is recorded as finished: the stage cannot run
+        again without some of these files.
+        """
+
     def run(self, outputs = {}):
         start_time = system.now_raw()
         log.logger.log_json_stage_run(self.name, start_time)
 
         log.INFO('Running %s stage' % self.name)
         
-        self.process(self.args, outputs)
+        if self.is_finished():
+            log.INFO('Found the results of the finished %s stage' % self.name)
+            self.pass_over(self.args, outputs)
+        else:
+            if self.journal is not None:
+                self.journal.begin(self.name, self.has_steps)
+            self.process(self.args, outputs)
+            if self.journal is not None:
+                self.journal.finish(self.name)
+
+        if self.args.optimize_disk_space:
+            self.free_disk_space(self.args, outputs)
 
         # The tree variable should always be populated at this point
         if outputs.get('tree') is None:

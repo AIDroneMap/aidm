@@ -1,4 +1,5 @@
 import os
+import shlex
 import tempfile
 import threading
 import unittest
@@ -9,6 +10,7 @@ import rasterio
 from rasterio.enums import ColorInterp
 from rasterio.transform import from_origin
 
+from modules import io
 from modules.tiles import tiler
 from modules.tiles.static_tiler import StaticTiler
 
@@ -129,6 +131,139 @@ class TestTiles(unittest.TestCase):
         self.assertFalse(t.is_alive(), "generate_tiles hung")
         self.assertEqual(len(result), 1)
         self.assertEqual(str(result[0]), "boom")
+
+    def make_hillshade_fake_run(self, fail_step=None):
+        def fake_run(cmd):
+            parts = shlex.split(cmd)
+            if parts[0] == "gdaldem" and parts[1] == "color-relief":
+                with open(parts[4], "wb") as f:
+                    f.write(b"color")
+                return
+            if parts[0] == "gdaldem" and parts[1] == "hillshade":
+                if fail_step == "hillshade":
+                    raise RuntimeError("hillshade failed")
+                with open(parts[3], "wb") as f:
+                    f.write(b"hillshade")
+                return
+            if len(parts) >= 5 and parts[1].endswith("hsv_merge.py"):
+                with open(parts[4], "wb") as f:
+                    f.write(b"merged")
+                if fail_step == "hsv_merge":
+                    raise RuntimeError("merge failed")
+                return
+            raise AssertionError("Unexpected command: %s" % cmd)
+
+        return fake_run
+
+    def test_colored_hillshade_failure_cleans_up_intermediates(self):
+        geotiff = os.path.join(self.root, "dem.tif")
+        make_dem(geotiff)
+        expected = [
+            io.related_file_path(geotiff, postfix=postfix)
+            for postfix in ("color", "hillshade", "colored_hillshade")
+        ]
+
+        with mock.patch("modules.system.run", side_effect=self.make_hillshade_fake_run("hsv_merge")), \
+                mock.patch.object(tiler.log, "WARNING") as warning:
+            result = tiler.generate_colored_hillshade(geotiff)
+
+        self.assertEqual(result, (None, None, None))
+        warnings = [c.args[0] for c in warning.call_args_list if c.args]
+        self.assertTrue(any("Cannot generate colored hillshade" in w for w in warnings))
+        for path in expected:
+            self.assertFalse(os.path.exists(path), path)
+
+    def test_dem_tiles_skips_tiling_when_hillshade_fails(self):
+        geotiff = os.path.join(self.root, "dem.tif")
+        make_dem(geotiff)
+        output_dir = os.path.join(self.root, "tiles")
+        expected = [
+            io.related_file_path(geotiff, postfix=postfix)
+            for postfix in ("color", "hillshade", "colored_hillshade")
+        ]
+
+        with mock.patch("modules.system.run", side_effect=self.make_hillshade_fake_run("hillshade")), \
+                mock.patch.object(tiler.log, "WARNING") as warning:
+            tiler.generate_dem_tiles(geotiff, output_dir, 1, RESOLUTION)
+
+        warnings = [c.args[0] for c in warning.call_args_list if c.args]
+        self.assertTrue(any("Cannot generate colored hillshade" in w for w in warnings))
+        self.assertTrue(any("Cannot generate DEM tiles for %s" % geotiff in w for w in warnings))
+        self.assertFalse(os.path.exists(output_dir))
+        for path in expected:
+            self.assertFalse(os.path.exists(path), path)
+
+    def test_dem_tiles_cleans_up_intermediates_when_tiling_fails(self):
+        geotiff = os.path.join(self.root, "dem.tif")
+        make_dem(geotiff)
+        output_dir = os.path.join(self.root, "tiles")
+        expected = [
+            io.related_file_path(geotiff, postfix=postfix)
+            for postfix in ("color", "hillshade", "colored_hillshade")
+        ]
+
+        with mock.patch("modules.system.run", side_effect=self.make_hillshade_fake_run()), \
+                mock.patch.object(tiler.log, "WARNING") as warning:
+            tiler.generate_dem_tiles(geotiff, output_dir, 1, RESOLUTION)
+
+        warnings = [c.args[0] for c in warning.call_args_list if c.args]
+        self.assertTrue(any("Cannot generate DEM tiles:" in w for w in warnings))
+        for path in expected:
+            self.assertFalse(os.path.exists(path), path)
+
+    def test_colored_hillshade_cleanup_error_warns_and_returns_none(self):
+        geotiff = os.path.join(self.root, "dem.tif")
+        make_dem(geotiff)
+        colored_dem, hillshade_dem, colored_hillshade_dem = [
+            io.related_file_path(geotiff, postfix=postfix)
+            for postfix in ("color", "hillshade", "colored_hillshade")
+        ]
+        real_remove = os.remove
+
+        def fake_remove(path):
+            if path == colored_dem:
+                raise PermissionError("denied")
+            real_remove(path)
+
+        with mock.patch("modules.system.run", side_effect=self.make_hillshade_fake_run("hsv_merge")), \
+                mock.patch("os.remove", side_effect=fake_remove), \
+                mock.patch.object(tiler.log, "WARNING") as warning:
+            result = tiler.generate_colored_hillshade(geotiff)
+
+        self.assertEqual(result, (None, None, None))
+        warnings = [c.args[0] for c in warning.call_args_list if c.args]
+        self.assertTrue(any("Cannot remove temporary file %s" % colored_dem in w for w in warnings))
+        self.assertTrue(any("Cannot generate colored hillshade" in w for w in warnings))
+        self.assertTrue(os.path.exists(colored_dem))
+        self.assertFalse(os.path.exists(hillshade_dem))
+        self.assertFalse(os.path.exists(colored_hillshade_dem))
+
+    def test_dem_tiles_cleanup_error_warns_without_raising(self):
+        geotiff = os.path.join(self.root, "dem.tif")
+        make_dem(geotiff)
+        output_dir = os.path.join(self.root, "tiles")
+        colored_dem, hillshade_dem, colored_hillshade_dem = [
+            io.related_file_path(geotiff, postfix=postfix)
+            for postfix in ("color", "hillshade", "colored_hillshade")
+        ]
+        real_remove = os.remove
+
+        def fake_remove(path):
+            if path == colored_dem:
+                raise PermissionError("denied")
+            real_remove(path)
+
+        with mock.patch("modules.system.run", side_effect=self.make_hillshade_fake_run()), \
+                mock.patch("os.remove", side_effect=fake_remove), \
+                mock.patch.object(tiler.log, "WARNING") as warning:
+            tiler.generate_dem_tiles(geotiff, output_dir, 1, RESOLUTION)
+
+        warnings = [c.args[0] for c in warning.call_args_list if c.args]
+        self.assertTrue(any("Cannot remove temporary file %s" % colored_dem in w for w in warnings))
+        self.assertTrue(any("Cannot generate DEM tiles:" in w for w in warnings))
+        self.assertTrue(os.path.exists(colored_dem))
+        self.assertFalse(os.path.exists(hillshade_dem))
+        self.assertFalse(os.path.exists(colored_hillshade_dem))
 
 
 if __name__ == '__main__':

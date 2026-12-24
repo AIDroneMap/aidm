@@ -248,6 +248,7 @@ set(CMAKE_MODULE_PATH ${SB_ROOT_DIR}/cmake)
 include(ExternalProject)
 include(EigenMirror)
 include(ExternalProject-Setup)
+include(PinnedArchives)
 
 #########################################
 # Download and install third party libs #
@@ -389,3 +390,7 @@ externalproject_add(draco
                       -DCMAKE_INSTALL_PREFIX:PATH=${SB_INSTALL_DIR} 
                       ${WIN32_CMAKE_ARGS}
 )
+
+# After the last project. Waits of 10 seconds up to a minute, about seven
+# minutes in all, before a refused download stops the build.
+aidm_fetch_pinned_archives(10 20 40 60 60 60 60 60 60)

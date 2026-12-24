@@ -51,6 +51,7 @@ ExternalProject_Add(${_proj_name}
   #--Download step--------------
   DOWNLOAD_DIR      ${SB_DOWNLOAD_DIR}
   URL               https://github.com/opencv/opencv/archive/4.12.0.zip
+  URL_HASH          SHA256=fa3faf7581f1fa943c9e670cf57dd6ba1c5b4178f363a188a2c8bff1eb28b7e4
   #--Update/Patch step----------
   UPDATE_COMMAND    ""
   #--Configure step-------------

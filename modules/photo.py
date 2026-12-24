@@ -2,7 +2,6 @@ import io
 import logging
 import re
 import os
-import math
 import struct
 
 import exifread
@@ -16,7 +15,7 @@ import xmltodict as x2d
 from modules import get_image_size
 from xml.parsers.expat import ExpatError
 from opensfm.sensors import sensor_data
-from opensfm.geo import ecef_from_lla
+from opensfm.geo import opk_from_ypr
 
 # XMP packets sit near the start of the file, so read this much first
 XMP_PREFIX_SIZE = 1024 * 1024
@@ -43,6 +42,19 @@ def find_xmp_packet(file, prefix_size=XMP_PREFIX_SIZE):
     if xmp_start < xmp_end:
         return img_bytes[xmp_start:xmp_end + 12]
     return None
+
+def normalize_xmp_tags(xtags):
+    """Return a copy of one XMP block dict with leading '@' removed from keys.
+
+    xmltodict prefixes XML attributes with '@' and leaves child elements bare.
+    When both appear in one block, the non-None element value wins.
+    """
+    normalized = {}
+    for key, value in xtags.items():
+        name = key[1:] if key.startswith('@') else key
+        if name not in normalized or (value is not None and (normalized[name] is None or not key.startswith('@'))):
+            normalized[name] = value
+    return normalized
 
 # The signature box that opens a JPEG XL container (ISO/IEC 18181-2)
 JXL_SIGNATURE = b'\x00\x00\x00\x0cJXL \r\n\x87\n'
@@ -221,10 +233,20 @@ class ODM_Photo:
         self.irradiance_scale_to_si = None
         self.utc_time = None
 
-        # OPK angles
+        # Camera angles in degrees, against the local north and vertical
+        # Yaw: 0 --> top of image points north, 90 --> east, 270 --> west
+        # Pitch: 0 --> nadir camera, 90 --> camera looks at the horizon,
+        #        towards the yaw
+        # Roll: 0 --> level, 10 --> right side of the camera 10 degrees down,
+        #       so the view turns to the left
         self.yaw = None
         self.pitch = None
         self.roll = None
+        # True when the angles are those of a DJI gimbal. The roll then turns
+        # the camera around its viewing axis, clockwise seen from behind it,
+        # and leaves the viewing direction as it is
+        self.gimbal_angles = False
+        # OPK angles, computed from the camera angles and the position
         self.omega = None
         self.phi = None
         self.kappa = None
@@ -274,6 +296,7 @@ class ODM_Photo:
             self.yaw = geo_entry.yaw 
             self.pitch = geo_entry.pitch
             self.roll = geo_entry.roll
+            self.gimbal_angles = False
             self.dls_yaw = geo_entry.yaw
             self.dls_pitch = geo_entry.pitch
             self.dls_roll = geo_entry.roll
@@ -290,7 +313,7 @@ class ODM_Photo:
             raise PhotoCorruptedException(str(e))
 
         tags = {}
-        xtags = {}
+        merged_xtags = {}
 
         with open(_path_file, 'rb') as f:
             tags = read_exif_tags(f)
@@ -396,16 +419,20 @@ class ODM_Photo:
             f.seek(0)
             xmp = self.get_xmp(f)
 
-            for xtags in xmp:
+            for raw_xtags in xmp:
                 try:
-                    band_name = self.get_xmp_tag(xtags, ['Camera:BandName', '@Camera:BandName', 'FLIR:BandName'])
+                    xtags = normalize_xmp_tags(raw_xtags)
+                    for key, value in xtags.items():
+                        if key not in merged_xtags or value is not None:
+                            merged_xtags[key] = value
+
+                    band_name = self.get_xmp_tag(xtags, ['Camera:BandName', 'FLIR:BandName'])
                     if band_name is not None:
                         self.band_name = band_name.replace(" ", "")
 
                     self.set_attr_from_xmp_tag('band_index', xtags, [
                         'DLS:SensorId', # Micasense RedEdge
-                        '@Camera:RigCameraIndex', # Parrot Sequoia, Sentera 21244-00_3.2MP-GS-0001
-                        'Camera:RigCameraIndex', # MicaSense Altum
+                        'Camera:RigCameraIndex', # Parrot Sequoia, Sentera 21244-00_3.2MP-GS-0001, MicaSense Altum
                     ])
 
                     self.set_attr_from_xmp_tag('radiometric_calibration', xtags, [
@@ -441,76 +468,56 @@ class ODM_Photo:
                     ], float)
 
                     self.set_attr_from_xmp_tag('capture_uuid', xtags, [
-                        '@drone-dji:CaptureUUID', # DJI
+                        'drone-dji:CaptureUUID', # DJI
                         'MicaSense:CaptureId', # MicaSense Altum
-                        '@Camera:ImageUniqueID', # sentera 6x
-                        '@Camera:CaptureUUID', # Parrot Sequoia
+                        'Camera:ImageUniqueID', # sentera 6x
+                        'Camera:CaptureUUID', # Parrot Sequoia
                     ])
 
                     self.set_attr_from_xmp_tag('gain', xtags, [
-                        '@drone-dji:SensorGain'
+                        'drone-dji:SensorGain'
                     ], float)
 
                     self.set_attr_from_xmp_tag('gain_adjustment', xtags, [
-                        '@drone-dji:SensorGainAdjustment'
+                        'drone-dji:SensorGainAdjustment'
                     ], float)
 
                     # Camera make / model for some cameras is stored in the XMP
                     if self.camera_make == '':
                         self.set_attr_from_xmp_tag('camera_make', xtags, [
-                            '@tiff:Make'
+                            'tiff:Make'
                         ])
                     if self.camera_model == '':
                         self.set_attr_from_xmp_tag('camera_model', xtags, [
-                            '@tiff:Model'
+                            'tiff:Model'
                         ])
 
                     # DJI GPS tags
                     self.set_attr_from_xmp_tag('longitude', xtags, [
-                        '@drone-dji:Longitude'
+                        'drone-dji:Longitude'
                     ], float)
                     self.set_attr_from_xmp_tag('latitude', xtags, [
-                        '@drone-dji:Latitude'
+                        'drone-dji:Latitude'
                     ], float)
                     self.set_attr_from_xmp_tag('altitude', xtags, [
-                        '@drone-dji:AbsoluteAltitude'
+                        'drone-dji:AbsoluteAltitude'
                     ], float)
                     self.set_attr_from_xmp_tag('relative_altitude', xtags, [
-                        '@drone-dji:RelativeAltitude'
+                        'drone-dji:RelativeAltitude'
                     ], float)
 
-                    # Phantom 4 RTK
-                    if '@drone-dji:RtkStdLon' in xtags:
-                        rtk_flag = self.get_xmp_tag(xtags, '@drone-dji:RtkFlag')
-                        if rtk_flag is None or int(float(rtk_flag)) == 50: # 50 = RTK fixed
-                            y = float(self.get_xmp_tag(xtags, '@drone-dji:RtkStdLon'))
-                            x = float(self.get_xmp_tag(xtags, '@drone-dji:RtkStdLat'))
-                            self.gps_xy_stddev = max(x, y)
-
-                            if '@drone-dji:RtkStdHgt' in xtags:
-                                self.gps_z_stddev = float(self.get_xmp_tag(xtags, '@drone-dji:RtkStdHgt'))
-                    else:
-                        self.set_attr_from_xmp_tag('gps_xy_stddev', xtags, [
-                            '@Camera:GPSXYAccuracy',
-                            'GPSXYAccuracy'
-                        ], float)
-                        self.set_attr_from_xmp_tag('gps_z_stddev', xtags, [
-                            '@Camera:GPSZAccuracy',
-                            'GPSZAccuracy'
-                        ], float)
-                    
                     # DJI Speed tags
-                    if '@drone-dji:FlightXSpeed' in xtags and \
-                       '@drone-dji:FlightYSpeed' in xtags and \
-                       '@drone-dji:FlightZSpeed' in xtags:
+                    if 'drone-dji:FlightXSpeed' in xtags and \
+                       'drone-dji:FlightYSpeed' in xtags and \
+                       'drone-dji:FlightZSpeed' in xtags:
                         self.set_attr_from_xmp_tag('speed_x', xtags, [
-                            '@drone-dji:FlightXSpeed'
+                            'drone-dji:FlightXSpeed'
                         ], float)
                         self.set_attr_from_xmp_tag('speed_y', xtags, [
-                            '@drone-dji:FlightYSpeed',
+                            'drone-dji:FlightYSpeed',
                         ], float)
                         self.set_attr_from_xmp_tag('speed_z', xtags, [
-                            '@drone-dji:FlightZSpeed',
+                            'drone-dji:FlightZSpeed',
                         ], float)
 
                     # DJI MS
@@ -518,24 +525,18 @@ class ODM_Photo:
                         self.set_attr_from_xmp_tag('black_level', xtags, [
                             'Camera:BlackCurrent'
                         ], str)
-                    if '@drone-dji:ExposureTime' in xtags:
-                        self.set_attr_from_xmp_tag('exposure_time', xtags, [
-                            '@drone-dji:ExposureTime'
-                        ], float)
-                        self.exposure_time /= 1e6 # is in microseconds
-                    
-                    # Account for over-estimation
-                    if self.gps_xy_stddev is not None:
-                        self.gps_xy_stddev *= 2.0
-                    if self.gps_z_stddev is not None:
-                        self.gps_z_stddev *= 2.0
+                    xmp_exposure = self.get_xmp_tag(xtags, ['drone-dji:ExposureTime'])
+                    if xmp_exposure is not None:
+                        if isinstance(xmp_exposure, str) and '/' in xmp_exposure:
+                            xmp_exposure = self.try_parse_fraction(xmp_exposure)
+                        self.exposure_time = float(xmp_exposure) / 1e6 # is in microseconds
 
                     if 'DLS:Yaw' in xtags:
                         self.set_attr_from_xmp_tag('dls_yaw', xtags, ['DLS:Yaw'], float)
                         self.set_attr_from_xmp_tag('dls_pitch', xtags, ['DLS:Pitch'], float)
                         self.set_attr_from_xmp_tag('dls_roll', xtags, ['DLS:Roll'], float)
                 
-                    camera_projection = self.get_xmp_tag(xtags, ['@Camera:ModelType', 'Camera:ModelType'])
+                    camera_projection = self.get_xmp_tag(xtags, ['Camera:ModelType'])
                     if camera_projection is not None:
                         camera_projection = camera_projection.lower()
 
@@ -548,23 +549,9 @@ class ODM_Photo:
                             self.camera_projection = camera_projection
 
                     # OPK
-                    self.set_attr_from_xmp_tag('yaw', xtags, ['@drone-dji:FlightYawDegree', '@Camera:Yaw', 'Camera:Yaw'], float)
-                    self.set_attr_from_xmp_tag('pitch', xtags, ['@drone-dji:GimbalPitchDegree', '@Camera:Pitch', 'Camera:Pitch'], float)
-                    self.set_attr_from_xmp_tag('roll', xtags, ['@drone-dji:GimbalRollDegree', '@Camera:Roll', 'Camera:Roll'], float)
-
-                    # Normalize YPR conventions (assuming nadir camera)
-                    # Yaw: 0 --> top of image points north
-                    # Yaw: 90 --> top of image points east
-                    # Yaw: 270 --> top of image points west
-                    # Pitch: 0 --> nadir camera
-                    # Pitch: 90 --> camera is looking forward
-                    # Roll: 0 (assuming gimbal)
-                    if self.has_ypr():
-                        if self.camera_make.lower() in ['dji', 'hasselblad']:
-                            self.pitch = 90 + self.pitch
-                    
-                        if self.camera_make.lower() == 'sensefly':
-                            self.roll *= -1
+                    self.set_attr_from_xmp_tag('yaw', xtags, ['drone-dji:FlightYawDegree', 'Camera:Yaw'], float)
+                    self.set_attr_from_xmp_tag('pitch', xtags, ['drone-dji:GimbalPitchDegree', 'Camera:Pitch'], float)
+                    self.set_attr_from_xmp_tag('roll', xtags, ['drone-dji:GimbalRollDegree', 'Camera:Roll'], float)
 
                 except Exception as e:
                     log.WARNING("Cannot read XMP tags for %s: %s" % (self.filename, str(e)))
@@ -576,6 +563,51 @@ class ODM_Photo:
                 # self.set_attr_from_xmp_tag('bandwidth', xtags, [
                 #     'Camera:WavelengthFWHM'
                 # ], float)
+
+            # Phantom 4 RTK and GPS accuracy are evaluated once across all
+            # blocks so a flag in one block still governs deviations in another.
+            try:
+                rtk_std_lon = self.get_xmp_tag(merged_xtags, 'drone-dji:RtkStdLon')
+                if rtk_std_lon is not None:
+                    rtk_flag = self.get_xmp_tag(merged_xtags, 'drone-dji:RtkFlag')
+                    if rtk_flag is None or int(float(rtk_flag)) == 50: # 50 = RTK fixed
+                        y = float(rtk_std_lon)
+                        x = float(self.get_xmp_tag(merged_xtags, 'drone-dji:RtkStdLat'))
+                        self.gps_xy_stddev = max(x, y)
+
+                        rtk_std_hgt = self.get_xmp_tag(merged_xtags, 'drone-dji:RtkStdHgt')
+                        if rtk_std_hgt is not None:
+                            self.gps_z_stddev = float(rtk_std_hgt)
+                else:
+                    self.set_attr_from_xmp_tag('gps_xy_stddev', merged_xtags, [
+                        'Camera:GPSXYAccuracy',
+                        'GPSXYAccuracy'
+                    ], float)
+                    self.set_attr_from_xmp_tag('gps_z_stddev', merged_xtags, [
+                        'Camera:GPSZAccuracy',
+                        'GPSZAccuracy'
+                    ], float)
+            except Exception as e:
+                log.WARNING("Cannot read XMP tags for %s: %s" % (self.filename, str(e)))
+
+            # Account for over-estimation
+            if self.gps_xy_stddev is not None:
+                self.gps_xy_stddev *= 2.0
+            if self.gps_z_stddev is not None:
+                self.gps_z_stddev *= 2.0
+
+            if self.camera_make.lower() in ['dji', 'hasselblad']:
+                self.read_gimbal_angles(merged_xtags)
+
+            # Normalize to the conventions of the camera angles in __init__
+            if self.has_ypr():
+                # DJI pitch: -90 --> nadir camera, 0 --> camera looks at the horizon
+                if self.camera_make.lower() in ['dji', 'hasselblad']:
+                    self.pitch = 90 + self.pitch
+
+                # senseFly roll: 10 --> left side of the camera 10 degrees down
+                if self.camera_make.lower() == 'sensefly':
+                    self.roll *= -1
         
         # Special case band handling for AeroVironment Quantix images
         # for some reason, they don't store band information in EXIFs
@@ -595,8 +627,32 @@ class ODM_Photo:
         # Sanitize band name since we use it in folder paths
         self.band_name = re.sub('[^A-Za-z0-9]+', '', self.band_name)
 
-        self.compute_focal(tags, xtags)
+        self.compute_focal(tags, merged_xtags)
         self.compute_opk()
+
+    def read_gimbal_angles(self, xtags):
+        """
+        Replace yaw, pitch and roll with the three angles of the DJI gimbal.
+
+        They only have a meaning together: a gimbal can write a roll of 180
+        with a yaw that is turned by 180, for a camera that did not move.
+        Without a usable gimbal yaw the angles stay as they are.
+        """
+        try:
+            angles = [self.get_xmp_tag(xtags, 'drone-dji:Gimbal%sDegree' % name) for name in ('Yaw', 'Pitch', 'Roll')]
+            if None in angles:
+                return
+            yaw, pitch, roll = map(float, angles)
+        except ValueError as e:
+            log.WARNING("Cannot read gimbal angles for %s: %s" % (self.filename, str(e)))
+            return
+
+        # Some small DJI models write 0 for a gimbal yaw that they do not know
+        if yaw == 0 and roll == 0:
+            return
+
+        self.yaw, self.pitch, self.roll = yaw, pitch, roll
+        self.gimbal_angles = True
 
     def compute_focal(self, tags, xtags):
         try:
@@ -630,8 +686,8 @@ class ODM_Photo:
             focal_35 = self.float_value(tags["EXIF FocalLengthIn35mmFilm"])
         if "EXIF FocalLength" in tags:
             focal = self.float_value(tags["EXIF FocalLength"])
-        if focal is None and "@aux:Lens" in xtags:
-            lens = self.get_xmp_tag(xtags, ["@aux:Lens"])
+        if focal is None and "aux:Lens" in xtags:
+            lens = self.get_xmp_tag(xtags, ["aux:Lens"])
             matches = re.search(r'([\d\.]+)mm', str(lens))
             if matches:
                 focal = float(matches.group(1))
@@ -990,56 +1046,21 @@ class ODM_Photo:
     
     def compute_opk(self):
         if self.has_ypr() and self.has_geo():
-            y, p, r = math.radians(self.yaw), math.radians(self.pitch), math.radians(self.roll)
-
-            # Ref: New Calibration and Computing Method for Direct 
-            # Georeferencing of Image and Scanner Data Using the 
-            # Position and Angular Data of an Hybrid Inertial Navigation System 
-            # by Manfred Bäumker
-
-            # YPR rotation matrix
-            cnb = np.array([[ math.cos(y) * math.cos(p), math.cos(y) * math.sin(p) * math.sin(r) - math.sin(y) * math.cos(r), math.cos(y) * math.sin(p) * math.cos(r) + math.sin(y) * math.sin(r)],
-                            [ math.sin(y) * math.cos(p), math.sin(y) * math.sin(p) * math.sin(r) + math.cos(y) * math.cos(r), math.sin(y) * math.sin(p) * math.cos(r) - math.cos(y) * math.sin(r)],
-                            [ -math.sin(p), math.cos(p) * math.sin(r), math.cos(p) * math.cos(r)],
-                           ])
-
-            # Convert between image and body coordinates
-            # Top of image pixels point to flying direction
-            # and camera is looking down.
-            # We might need to change this if we want different
-            # camera mount orientations (e.g. backward or sideways)
-
-            # (Swap X/Y, flip Z)
-            cbb = np.array([[0, 1, 0],
-                            [1, 0, 0],
-                            [0, 0, -1]])
-            
-            delta = 1e-7
-            
             alt = self.altitude if self.altitude is not None else 0.0
-            p1 = np.array(ecef_from_lla(self.latitude + delta, self.longitude, alt))
-            p2 = np.array(ecef_from_lla(self.latitude - delta, self.longitude, alt))
-            xnp = p1 - p2
-            m = np.linalg.norm(xnp)
-            
-            if m == 0:
+
+            # For gimbal angles OpenSfM takes the pitch from the horizon and
+            # applies the offset to nadir after the roll
+            pitch = self.pitch - 90 if self.gimbal_angles else self.pitch
+            opk = opk_from_ypr(self.latitude, self.longitude, alt,
+                               self.yaw, pitch, self.roll, self.gimbal_angles)
+
+            if opk is None:
                 log.WARNING("Cannot compute OPK angles, divider = 0")
                 return
-            
-            # Unit vector pointing north
-            xnp /= m
 
-            znp = np.array([0, 0, -1]).T
-            ynp = np.cross(znp, xnp)
-
-            cen = np.array([xnp, ynp, znp]).T
-
-            # OPK rotation matrix
-            ceb = cen.dot(cnb).dot(cbb)
-
-            self.omega = math.degrees(math.atan2(-ceb[1][2], ceb[2][2]))
-            self.phi = math.degrees(math.asin(ceb[0][2]))
-            self.kappa = math.degrees(math.atan2(-ceb[0][1], ceb[0][0]))
+            self.omega = opk['omega']
+            self.phi = opk['phi']
+            self.kappa = opk['kappa']
 
     def get_capture_megapixels(self):
         if self.exif_width is not None and self.exif_height is not None:
