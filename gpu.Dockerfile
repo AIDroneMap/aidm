@@ -92,7 +92,7 @@ RUN bash configure.sh installruntimedeps \
   && apt-get clean \
   && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/* \
   && bash run.sh --help \
-  && bash -c "eval $(python3 /code/modules/context.py) && python3 -c 'from opensfm import io, pymap'" \
+  && bash -c "eval $(python3 /code/modules/context.py) && python3 -c 'from opensfm import io, pymap' && AIDM_REQUIRE_OPENSFM_DUAL=1 python3 -m unittest tests/test_opensfm_dual.py" \
   && ! ldd /code/SuperBuild/install/bin/OpenMVS/DensifyPointCloud | grep "not found" \
   && python3 -c "import importlib.metadata as m, onnxruntime as o; names = {(d.metadata['Name'] or '').lower().replace('_', '-') for d in m.distributions()}; assert 'onnxruntime' not in names, 'CPU wheel installed'; assert 'onnxruntime-gpu' in names, 'GPU wheel missing'; assert 'CUDAExecutionProvider' in o.get_available_providers()" \
   && test -f /usr/local/lib/python3.12/dist-packages/onnxruntime/capi/libonnxruntime_providers_cuda.so \

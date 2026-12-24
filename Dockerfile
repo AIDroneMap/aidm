@@ -71,7 +71,7 @@ RUN bash configure.sh installruntimedeps \
   && apt-get clean \
   && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/* \
   && bash run.sh --help \
-  && bash -c "eval $(python3 /code/modules/context.py) && python3 -c 'from opensfm import io, pymap'"
+  && bash -c "eval $(python3 /code/modules/context.py) && python3 -c 'from opensfm import io, pymap' && AIDM_REQUIRE_OPENSFM_DUAL=1 python3 -m unittest tests/test_opensfm_dual.py"
 
 # Entry point
 ENTRYPOINT ["python3", "/code/run.py"]
