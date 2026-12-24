@@ -1,0 +1,193 @@
+import json
+import os
+import shlex
+import shutil
+import tempfile
+import unittest
+from unittest import mock
+
+import numpy as np
+import rasterio
+from rasterio.transform import from_origin
+
+from modules import config, system, types
+from stages.odm_report import ODMReport
+
+
+def write_dem(path):
+    y, x = np.mgrid[0:10, 0:10]
+    data = (x + y).astype(np.float32)
+    with rasterio.open(
+            path, "w", driver="GTiff", width=10, height=10, count=1,
+            dtype="float32", nodata=-9999, crs="EPSG:32617",
+            transform=from_origin(500000, 4400000, 1.0, 1.0)) as dst:
+        dst.write(data, 1)
+
+
+class FakeReconstruction:
+    def is_georeferenced(self):
+        return False
+
+    def has_gcp(self):
+        return False
+
+
+class FakeReport:
+    def __init__(self, data, odm_stats):
+        self.data = data
+        self.odm_stats = odm_stats
+
+    def generate_report(self):
+        pass
+
+    def save_report(self, filename):
+        stats_dir = os.path.join(self.data, "stats")
+        os.makedirs(stats_dir, exist_ok=True)
+        with open(os.path.join(stats_dir, filename), "wb") as f:
+            f.write(b"%PDF-1.4\n")
+
+
+class TestODMReportDemPreview(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+        self.project = os.path.join(self.tmp.name, "project")
+        args = config.config([
+            "--project-path", self.tmp.name,
+            "--dsm", "--dtm", "--crop", "0",
+            "project",
+        ])
+        args.project_path = self.project
+        self.args = args
+        self.tree = types.ODM_Tree(self.project, None)
+
+        self.stats_dir = os.path.join(self.tree.opensfm, "stats")
+        self.dem_dir = self.tree.path("odm_dem")
+        os.makedirs(self.tree.odm_report)
+        os.makedirs(self.stats_dir)
+        os.makedirs(self.tree.odm_georeferencing)
+        os.makedirs(self.dem_dir)
+
+        with open(os.path.join(self.tree.odm_report, "shots.geojson"), "w") as f:
+            f.write("{}")
+        with open(os.path.join(self.tree.odm_report, "camera_mappings.npz"), "wb") as f:
+            f.write(b"")
+        with open(os.path.join(self.stats_dir, "stats.json"), "w") as f:
+            f.write("{}")
+        with open(self.tree.opensfm_reconstruction, "w") as f:
+            json.dump([{"points": {}, "shots": {}, "cameras": {}}], f)
+        with open(self.tree.odm_georeferencing_model_laz, "wb") as f:
+            f.write(b"")
+        info_path = os.path.join(
+            self.tree.odm_georeferencing, "odm_georeferenced_model.info.json"
+        )
+        with open(info_path, "w") as f:
+            json.dump({
+                "stats": {
+                    "bbox": {
+                        "native": {
+                            "bbox": {"minx": 0, "maxx": 10, "miny": 0, "maxy": 10}
+                        }
+                    }
+                }
+            }, f)
+
+        self.dsm_file = os.path.join(self.dem_dir, "dsm.tif")
+        self.dtm_file = os.path.join(self.dem_dir, "dtm.tif")
+        write_dem(self.dsm_file)
+        write_dem(self.dtm_file)
+
+    def run_report(self, fake_run):
+        stage = ODMReport("odm_report", self.args, progress=90.0)
+        outputs = {
+            "tree": self.tree,
+            "reconstruction": FakeReconstruction(),
+            "start_time": system.now_raw(),
+        }
+        with mock.patch("modules.system.run", side_effect=fake_run), \
+                mock.patch("modules.osfm.DataSet", side_effect=lambda path: path), \
+                mock.patch("modules.osfm.report.Report", FakeReport), \
+                mock.patch("modules.log.WARNING") as warn:
+            stage.process(self.args, outputs)
+        return [c.args[0] for c in warn.call_args_list if c.args]
+
+    def make_fake_run(self, commands, fail_dsm_step=None):
+        def fake_run(cmd):
+            commands.append(cmd)
+            parts = shlex.split(cmd)
+            if parts[0] == "pdal":
+                return
+            if parts[0] == "gdaldem" and parts[1] == "color-relief":
+                out = parts[4]
+                with open(out, "wb") as f:
+                    f.write(b"color")
+                return
+            if parts[0] == "gdaldem" and parts[1] == "hillshade":
+                out = parts[3]
+                if fail_dsm_step == "hillshade" and "dsm.preview" in out:
+                    raise RuntimeError("hillshade failed")
+                with open(out, "wb") as f:
+                    f.write(b"hillshade")
+                return
+            if len(parts) >= 5 and parts[1].endswith("hsv_merge.py"):
+                with open(parts[4], "wb") as f:
+                    f.write(b"merged")
+                return
+            if parts[0] == "gdal_translate":
+                if "-of" in parts:
+                    src, dst = parts[6], parts[7]
+                    with open(dst, "wb") as f:
+                        f.write(b"png")
+                    if fail_dsm_step == "to_png" and dst.endswith("dsm.png"):
+                        raise RuntimeError("png failed")
+                else:
+                    src, dst = parts[4], parts[5]
+                    if fail_dsm_step == "resize" and src == self.dsm_file:
+                        with open(dst, "wb") as f:
+                            f.write(b"partial")
+                        raise RuntimeError("resize failed")
+                    shutil.copyfile(src, dst)
+                return
+            raise AssertionError("Unexpected command: %s" % cmd)
+
+        return fake_run
+
+    def test_hillshade_failure_skips_dsm_preview_and_finishes(self):
+        stale_dsm_png = os.path.join(self.stats_dir, "dsm.png")
+        with open(stale_dsm_png, "wb") as f:
+            f.write(b"stale")
+        commands = []
+        warnings = self.run_report(self.make_fake_run(commands, fail_dsm_step="hillshade"))
+
+        self.assertFalse(any('"None"' in cmd for cmd in commands))
+        self.assertTrue(any("Cannot generate colored hillshade" in w for w in warnings))
+        self.assertTrue(any("Cannot generate DSM preview" in w for w in warnings))
+        self.assertFalse(os.path.exists(stale_dsm_png))
+        self.assertTrue(os.path.isfile(os.path.join(self.stats_dir, "dtm.png")))
+        self.assertTrue(os.path.isfile(os.path.join(self.tree.odm_report, "report.pdf")))
+        self.assertEqual(sorted(os.listdir(self.dem_dir)), ["dsm.tif", "dtm.tif"])
+
+    def test_png_failure_cleans_up_and_finishes(self):
+        commands = []
+        warnings = self.run_report(self.make_fake_run(commands, fail_dsm_step="to_png"))
+
+        self.assertTrue(any("Cannot generate DSM preview" in w for w in warnings))
+        self.assertFalse(os.path.exists(os.path.join(self.stats_dir, "dsm.png")))
+        self.assertTrue(os.path.isfile(os.path.join(self.stats_dir, "dtm.png")))
+        self.assertTrue(os.path.isfile(os.path.join(self.tree.odm_report, "report.pdf")))
+        self.assertEqual(sorted(os.listdir(self.dem_dir)), ["dsm.tif", "dtm.tif"])
+
+    def test_resize_failure_cleans_up_and_finishes(self):
+        commands = []
+        warnings = self.run_report(self.make_fake_run(commands, fail_dsm_step="resize"))
+
+        self.assertTrue(any("Cannot generate DSM preview" in w for w in warnings))
+        self.assertFalse(os.path.exists(os.path.join(self.stats_dir, "dsm.png")))
+        self.assertTrue(os.path.isfile(os.path.join(self.stats_dir, "dtm.png")))
+        self.assertTrue(os.path.isfile(os.path.join(self.tree.odm_report, "report.pdf")))
+        self.assertEqual(sorted(os.listdir(self.dem_dir)), ["dsm.tif", "dtm.tif"])
+
+
+if __name__ == "__main__":
+    unittest.main()

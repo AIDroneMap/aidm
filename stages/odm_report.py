@@ -202,19 +202,31 @@ class ODMReport(types.ODM_Stage):
                     if os.path.isfile(dem_file):
                         # Resize first (faster)
                         resized_dem_file = io.related_file_path(dem_file, postfix=".preview")
-                        system.run("gdal_translate -outsize {} 0 \"{}\" \"{}\" --config GDAL_CACHEMAX {}%".format(image_target_size, dem_file, resized_dem_file, get_max_memory()))
-
-                        log.INFO("Computing raster stats for %s" % resized_dem_file)
-                        dem_stats = get_raster_stats(resized_dem_file)
-                        if len(dem_stats) > 0:
-                            odm_stats[dem + '_statistics'] = dem_stats[0]
-
+                        colored_dem = hillshade_dem = colored_hillshade_dem = None
                         osfm_dem = os.path.join(osfm_stats_dir, "%s.png" % dem)
-                        colored_dem, hillshade_dem, colored_hillshade_dem = generate_colored_hillshade(resized_dem_file)
-                        system.run("gdal_translate -outsize {} 0 -of png \"{}\" \"{}\" --config GDAL_CACHEMAX {}%".format(image_target_size, colored_hillshade_dem, osfm_dem, get_max_memory()))
-                        for f in [resized_dem_file, colored_dem, hillshade_dem, colored_hillshade_dem]:
-                            if os.path.isfile(f):
-                                os.remove(f)
+                        preview_ok = False
+                        try:
+                            system.run("gdal_translate -outsize {} 0 \"{}\" \"{}\" --config GDAL_CACHEMAX {}%".format(image_target_size, dem_file, resized_dem_file, get_max_memory()))
+
+                            log.INFO("Computing raster stats for %s" % resized_dem_file)
+                            dem_stats = get_raster_stats(resized_dem_file)
+                            if len(dem_stats) > 0:
+                                odm_stats[dem + '_statistics'] = dem_stats[0]
+
+                            colored_dem, hillshade_dem, colored_hillshade_dem = generate_colored_hillshade(resized_dem_file)
+                            if not colored_hillshade_dem:
+                                log.WARNING("Cannot generate %s preview for %s: colored hillshade failed" % (dem.upper(), dem_file))
+                            else:
+                                system.run("gdal_translate -outsize {} 0 -of png \"{}\" \"{}\" --config GDAL_CACHEMAX {}%".format(image_target_size, colored_hillshade_dem, osfm_dem, get_max_memory()))
+                                preview_ok = True
+                        except Exception as e:
+                            log.WARNING("Cannot generate %s preview for %s: %s" % (dem.upper(), dem_file, str(e)))
+                        finally:
+                            if not preview_ok and os.path.isfile(osfm_dem):
+                                os.remove(osfm_dem)
+                            for f in [resized_dem_file, colored_dem, hillshade_dem, colored_hillshade_dem]:
+                                if f and os.path.isfile(f):
+                                    os.remove(f)
             else:
                 log.WARNING("Cannot generate overlap diagram, cannot compute point cloud bounds")
         else:
