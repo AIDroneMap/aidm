@@ -9,7 +9,7 @@ ExternalProject_Add(${_proj_name}
   #--Download step--------------
   DOWNLOAD_DIR      ${SB_DOWNLOAD_DIR}
   GIT_REPOSITORY    https://github.com/hobuinc/untwine/
-  GIT_TAG           1.5.1
+  GIT_TAG           31468762d0b44ae22c6f200ce6f59bc61411ca0c # tag 1.5.1
   #--Update/Patch step----------
   UPDATE_COMMAND    ""
   #--Configure step-------------

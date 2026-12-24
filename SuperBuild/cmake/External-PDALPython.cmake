@@ -26,7 +26,7 @@ ExternalProject_Add(${_proj_name}
   #--Download step--------------
   DOWNLOAD_DIR      ${SB_DOWNLOAD_DIR}
   GIT_REPOSITORY    https://github.com/pierotofy/pdal-python
-  GIT_TAG           400
+  GIT_TAG           7e4d6bc4a2767563fe08b51b1232c44aeecd7c30 # head of branch 400 on 2026-12-24
   #--Update/Patch step----------
   UPDATE_COMMAND    git submodule update --init --recursive
   #--Configure step-------------
