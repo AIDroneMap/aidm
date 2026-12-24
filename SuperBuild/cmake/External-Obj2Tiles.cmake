@@ -80,11 +80,15 @@ if (WIN32)
   return()
 endif()
 
+# The hash of the archive changes with OBJ2TILES_VERSION and the platform.
 set(OBJ2TILES_ARCH "Linux64")
+set(OBJ2TILES_SHA256 7527d53b2306a127262242d0c10297be997b678504a0770eb728700912bfd550)
 if(${CMAKE_SYSTEM_PROCESSOR} STREQUAL "aarch64")
     set(OBJ2TILES_ARCH "LinuxArm64")
+    set(OBJ2TILES_SHA256 75a1b5f7d35d65297bb54dc02caeada5b9f2fbbd5607b0844c4d02bd20404480)
 elseif(APPLE)
     set(OBJ2TILES_ARCH "Osx64")
+    set(OBJ2TILES_SHA256 07ac4d8081522cd5de36b65a51fbe917ce78b63b4421ec775a9aa8092ef573f5)
 endif()
 
 
@@ -95,6 +99,7 @@ ExternalProject_Add(${_proj_name}
   #--Download step--------------
   DOWNLOAD_DIR      ${SB_DOWNLOAD_DIR}
   URL           https://github.com/OpenDroneMap/Obj2Tiles/releases/download/${OBJ2TILES_VERSION}/Obj2Tiles-${OBJ2TILES_ARCH}.zip
+  URL_HASH      SHA256=${OBJ2TILES_SHA256}
   SOURCE_DIR        ${SB_SOURCE_DIR}/${_proj_name}
   UPDATE_COMMAND    ""
   CONFIGURE_COMMAND ""

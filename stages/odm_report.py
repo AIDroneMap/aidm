@@ -13,7 +13,7 @@ from modules import gsd
 from modules.point_cloud import export_info_json
 from modules.cropper import Cropper
 from modules.orthophoto import get_orthophoto_vars, get_max_memory, generate_png
-from modules.tiles.tiler import generate_colored_hillshade
+from modules.tiles.tiler import generate_colored_hillshade, remove_files
 from modules.utils import get_raster_stats, np_from_json
 
 def hms(seconds):
@@ -37,6 +37,12 @@ def generate_point_cloud_stats(input_point_cloud, pc_info_file, rerun=False):
             return json.loads(f.read())
 
 class ODMReport(types.ODM_Stage):
+    # The two info files are written here when no earlier stage did it.
+    # The files under opensfm/stats are written again by every run.
+    writes = ["odm_report",
+              "odm_georeferencing/odm_georeferenced_model.info.json",
+              "odm_filterpoints/point_cloud.info.json"]
+
     def process(self, args, outputs):
         tree = outputs['tree']
         reconstruction = outputs['reconstruction']
@@ -202,19 +208,35 @@ class ODMReport(types.ODM_Stage):
                     if os.path.isfile(dem_file):
                         # Resize first (faster)
                         resized_dem_file = io.related_file_path(dem_file, postfix=".preview")
-                        system.run("gdal_translate -outsize {} 0 \"{}\" \"{}\" --config GDAL_CACHEMAX {}%".format(image_target_size, dem_file, resized_dem_file, get_max_memory()))
-
-                        log.INFO("Computing raster stats for %s" % resized_dem_file)
-                        dem_stats = get_raster_stats(resized_dem_file)
-                        if len(dem_stats) > 0:
-                            odm_stats[dem + '_statistics'] = dem_stats[0]
-
+                        colored_dem = hillshade_dem = colored_hillshade_dem = None
                         osfm_dem = os.path.join(osfm_stats_dir, "%s.png" % dem)
-                        colored_dem, hillshade_dem, colored_hillshade_dem = generate_colored_hillshade(resized_dem_file)
-                        system.run("gdal_translate -outsize {} 0 -of png \"{}\" \"{}\" --config GDAL_CACHEMAX {}%".format(image_target_size, colored_hillshade_dem, osfm_dem, get_max_memory()))
-                        for f in [resized_dem_file, colored_dem, hillshade_dem, colored_hillshade_dem]:
-                            if os.path.isfile(f):
-                                os.remove(f)
+                        preview_ok = False
+                        try:
+                            system.run("gdal_translate -outsize {} 0 \"{}\" \"{}\" --config GDAL_CACHEMAX {}%".format(image_target_size, dem_file, resized_dem_file, get_max_memory()))
+
+                            log.INFO("Computing raster stats for %s" % resized_dem_file)
+                            dem_stats = get_raster_stats(resized_dem_file)
+                            if len(dem_stats) > 0:
+                                odm_stats[dem + '_statistics'] = dem_stats[0]
+
+                            colored_dem, hillshade_dem, colored_hillshade_dem = generate_colored_hillshade(resized_dem_file)
+                            if not colored_hillshade_dem:
+                                log.WARNING("Cannot generate %s preview for %s: colored hillshade failed" % (dem.upper(), dem_file))
+                            else:
+                                system.run("gdal_translate -outsize {} 0 -of png \"{}\" \"{}\" --config GDAL_CACHEMAX {}%".format(image_target_size, colored_hillshade_dem, osfm_dem, get_max_memory()))
+                                preview_ok = True
+                        except Exception as e:
+                            log.WARNING("Cannot generate %s preview for %s: %s" % (dem.upper(), dem_file, str(e)))
+                        finally:
+                            to_remove = [
+                                resized_dem_file,
+                                colored_dem,
+                                hillshade_dem,
+                                colored_hillshade_dem,
+                            ]
+                            if not preview_ok:
+                                to_remove.extend([resized_dem_file + ".aux.xml", osfm_dem, osfm_dem + ".aux.xml"])
+                            remove_files(to_remove)
             else:
                 log.WARNING("Cannot generate overlap diagram, cannot compute point cloud bounds")
         else:

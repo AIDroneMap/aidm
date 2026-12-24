@@ -18,7 +18,11 @@ def build_textured_model(input_obj, output_path, reference_lla = None, model_bou
 
     if rerun and io.dir_exists(output_path):
         log.WARNING("Removing previous 3D tiles directory: %s" % output_path)
-        shutil.rmtree(output_path)
+        try:
+            shutil.rmtree(output_path)
+        except OSError as e:
+            log.WARNING("Cannot remove previous 3D tiles directory %s: %s" % (output_path, str(e)))
+            return
 
     log.INFO("Generating OGC 3D Tiles textured model")
     lat = lon = alt = 0
@@ -28,9 +32,9 @@ def build_textured_model(input_obj, output_path, reference_lla = None, model_bou
         try:
             with open(reference_lla) as f:
                 reference_lla = json.loads(f.read())
-                lat = reference_lla['latitude']
-                lon = reference_lla['longitude']
-                alt = reference_lla['altitude']
+                lat = float(reference_lla['latitude'])
+                lon = float(reference_lla['longitude'])
+                alt = float(reference_lla['altitude'])
         except Exception as e:
             log.WARNING("Cannot read %s: %s" % (reference_lla, str(e)))
 
@@ -55,6 +59,8 @@ def build_textured_model(input_obj, output_path, reference_lla = None, model_bou
         except Exception as e:
             log.WARNING("Cannot read %s: %s" % (model_bounds_file, str(e)))
 
+    tileset_path = os.path.join(output_path, "tileset.json")
+    built = False
     try:
         kwargs = {
             'input': input_obj,
@@ -65,9 +71,25 @@ def build_textured_model(input_obj, output_path, reference_lla = None, model_bou
             'alt': alt,
         }
         system.run('Obj2Tiles "{input}" "{output}" -t --divisions {divisions} --lat {lat} --lon {lon} --alt {alt} '.format(**kwargs))
+        built = True
 
     except Exception as e:
         log.WARNING("Cannot build 3D tiles textured model: %s" % str(e))
+
+    if not os.path.isfile(tileset_path):
+        if built:
+            log.WARNING(
+                "3D tiles model is incomplete: %s is missing. "
+                "Obj2Tiles can exit without writing it when it cannot read a texture, "
+                "such as float or 16-bit textures from calibrated multispectral or thermal jobs."
+                % tileset_path
+            )
+        if io.dir_exists(output_path):
+            log.WARNING("Removing incomplete 3D tiles model directory %s so the next start tries again." % output_path)
+            try:
+                shutil.rmtree(output_path)
+            except OSError as e:
+                log.WARNING("Cannot remove incomplete 3D tiles model directory %s: %s" % (output_path, str(e)))
 
 def build_pointcloud(input_pointcloud, output_path, max_concurrency, rerun=False):
     if not os.path.isfile(input_pointcloud):
@@ -115,7 +137,8 @@ def build_3dtiles(args, tree, reconstruction, rerun=False):
 
     # Model 
 
-    if not os.path.isdir(model_output_path) or rerun:
+    model_tileset_path = os.path.join(model_output_path, "tileset.json")
+    if not os.path.isfile(model_tileset_path) or rerun:
         reference_lla = os.path.join(tree.opensfm, "reference_lla.json")
         model_bounds_file = os.path.join(tree.odm_georeferencing, 'odm_georeferenced_model.bounds.gpkg')
 
@@ -123,7 +146,7 @@ def build_3dtiles(args, tree, reconstruction, rerun=False):
         if not os.path.isfile(input_obj):
             input_obj = os.path.join(tree.odm_25dtexturing, tree.odm_textured_model_obj)
 
-        build_textured_model(input_obj, model_output_path, reference_lla, model_bounds_file, rerun)
+        build_textured_model(input_obj, model_output_path, reference_lla, model_bounds_file, rerun or os.path.isdir(model_output_path))
     else:
         log.WARNING("OGC 3D Tiles model %s already generated" % model_output_path)
 

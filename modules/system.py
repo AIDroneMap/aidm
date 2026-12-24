@@ -2,6 +2,8 @@ import os
 import errno
 import json
 import datetime
+import re
+import shlex
 import sys
 import subprocess
 import string
@@ -66,9 +68,20 @@ def sighandler(signum, frame):
 signal.signal(signal.SIGINT, sighandler)
 signal.signal(signal.SIGTERM, sighandler)
 
-def run(cmd, env_paths=[context.superbuild_bin_path], env_vars={}, packages_paths=context.python_packages_paths, quiet=False):
-    """Run a system command"""
+def run(cmd, env_paths=[context.superbuild_bin_path], env_vars={}, packages_paths=context.python_packages_paths, quiet=False, stdout=None):
+    """
+    Run a system command
+    :param cmd a list starts the program with each item as one argument, exactly as given and with no shell.
+        Use a list for a command that holds a text of the user, such as a file name or the value of an option.
+        A string goes through the shell.
+    :param stdout open file that takes the standard output of the program. The log then gets only its errors.
+    """
     global running_subprocesses
+
+    shell = isinstance(cmd, str)
+    if not shell:
+        args = [str(arg) for arg in cmd]
+        cmd = shlex.join(args) # For the log
 
     if not quiet:
         log.INFO('running %s' % cmd)
@@ -83,17 +96,31 @@ def run(cmd, env_paths=[context.superbuild_bin_path], env_vars={}, packages_path
     
     if len(packages_paths) > 0:
         env["PYTHONPATH"] = env.get("PYTHONPATH", "") + sep + sep.join(packages_paths) 
-    if sys.platform == 'darwin':
+    if shell and sys.platform == 'darwin':
         # Propagate DYLD_LIBRARY_PATH
         cmd = "export DYLD_LIBRARY_PATH=\"%s\" && %s" % (env.get("DYLD_LIBRARY_PATH", ""), cmd)
 
     for k in env_vars:
         env[k] = str(env_vars[k])
 
-    p = subprocess.Popen(cmd, shell=True, env=env, start_new_session=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if not shell and sys.platform == 'win32':
+        # Without a shell, Windows looks for the program in the PATH of this process, not in env
+        args[0] = shutil.which(args[0], path=env["PATH"]) or args[0]
+
+    if stdout is None:
+        outputs = {'stdout': subprocess.PIPE, 'stderr': subprocess.STDOUT}
+    else:
+        outputs = {'stdout': stdout, 'stderr': subprocess.PIPE}
+
+    try:
+        p = subprocess.Popen(cmd if shell else args, shell=shell, env=env, start_new_session=True, **outputs)
+    except FileNotFoundError as e:
+        # The code a shell gives for a missing program
+        raise SubprocessException(str(e), 127)
+
     running_subprocesses.append(p)
     lines = deque()
-    for line in io.TextIOWrapper(p.stdout):
+    for line in io.TextIOWrapper(p.stdout if stdout is None else p.stderr):
         print(line, end="")
 
         lines.append(line.strip())
@@ -101,6 +128,9 @@ def run(cmd, env_paths=[context.superbuild_bin_path], env_vars={}, packages_path
             lines.popleft()
 
     retcode = p.wait()
+    if not shell and retcode < 0:
+        # The code a shell gives for a program that a signal ended. Callers test for it, such as 137 for out of memory.
+        retcode = 128 - retcode
 
     if not quiet:
         log.logger.log_json_process(cmd, retcode, list(lines))
@@ -110,6 +140,52 @@ def run(cmd, env_paths=[context.superbuild_bin_path], env_vars={}, packages_path
         raise SubprocessException("Child was terminated by signal {}".format(-retcode), -retcode)
     elif retcode > 0:
         raise SubprocessException("Child returned {}".format(retcode), retcode)
+
+
+def find_unsafe_shell_char(path):
+    """
+    Return a character in path that the shell would change inside double
+    quotes, or None if the shell keeps path as given.
+    """
+    if sys.platform == 'win32':
+        if '"' in path:
+            return '"'
+        if re.search(r'%[^%]+%', path):
+            return '%'
+        return None
+
+    for ch in ('$', '`', '"', '\\'):
+        if ch in path:
+            return ch
+    return None
+
+
+def check_project_path(path):
+    """
+    Raise ExitException if the shell would change the absolute path of a
+    project folder inside double quotes.
+    """
+    full_path = os.path.abspath(path)
+    ch = find_unsafe_shell_char(full_path)
+    if ch is not None:
+        raise ExitException(
+            "Cannot use project path %s: it holds '%s', which the shell changes. "
+            "Move or rename the project folder and try again." % (full_path, ch)
+        )
+
+
+def run_submodel(argv):
+    """
+    Start the engine again to process a submodel
+    :param argv result of get_submodel_argv
+    """
+    argv = list(argv)
+    if sys.platform == 'win32':
+        # argv[0] is run.bat without its extension. Windows starts a batch file through cmd.exe,
+        # so start run.py the way run.bat does. This process already has the environment of run.bat.
+        argv = [sys.executable, "-X", "utf8", argv[0] + ".py"] + argv[1:]
+
+    run(argv, env_vars=os.environ.copy())
 
 
 def now():

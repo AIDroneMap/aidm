@@ -97,15 +97,19 @@ def filter(input_point_cloud, output_point_cloud, output_stats, standard_deviati
     args.append('--std %s' % standard_deviation)
     args.append('--stats "%s"' % output_stats)
     
+    boundary_json_file = None
     if boundary is not None:
-        log.INFO("Boundary {}".format(boundary))
         fd, boundary_json_file = tempfile.mkstemp(suffix='.boundary.json')
         os.close(fd)
         with open(boundary_json_file, 'w') as f:
             f.write(as_geojson(boundary))
         args.append('--boundary "%s"' % boundary_json_file)
 
-    system.run('"%s" %s' % (context.fpcfilter_path, " ".join(args)))
+    try:
+        system.run('"%s" %s' % (context.fpcfilter_path, " ".join(args)))
+    finally:
+        if boundary_json_file and os.path.exists(boundary_json_file):
+            os.remove(boundary_json_file)
 
     if not os.path.exists(output_point_cloud):
         log.WARNING("{} not found, filtering has failed.".format(output_point_cloud))
@@ -197,12 +201,7 @@ def merge(input_point_cloud_files, output_file, rerun=False):
         log.WARNING("Removing previous point cloud: %s" % output_file)
         os.remove(output_file)
 
-    kwargs = {
-        'all_inputs': " ".join(map(double_quote, input_point_cloud_files)),
-        'output': output_file
-    }
-
-    system.run('lasmerge -i {all_inputs} -o "{output}"'.format(**kwargs))
+    system.run(['lasmerge', '-i'] + input_point_cloud_files + ['-o', output_file])
    
 
 def fast_merge_ply(input_point_cloud_files, output_file):

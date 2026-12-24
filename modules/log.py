@@ -60,7 +60,7 @@ class Logger:
         with lock:
             print("%s%s %s%s" % (startc, level, msg, ENDC))
             sys.stdout.flush()
-            if self.json is not None:
+            if self.json is not None and self.json['stages']:
                 self.json['stages'][-1]['messages'].append({
                     'message': msg,
                     'type': level_name.lower()

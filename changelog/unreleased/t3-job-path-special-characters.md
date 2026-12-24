@@ -1,0 +1,1 @@
+- `run_pdaltranslate_smrf` in `modules/dem/pdal.py` quotes its input and output paths with `double_quote`, so `--pc-classify` keeps paths with spaces and double quotes intact (#219, derived from the idea in ODX commit `9ef18910`). Evidence: `tests/test_pdal.py` passes through `modules.system.run` in CI.
