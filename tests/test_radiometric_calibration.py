@@ -171,7 +171,7 @@ class TestRadiometricCalibrationOption(unittest.TestCase):
                 self.write_opensfm_project("a.jpg")
                 args, outputs, _ = self.load(mode)
                 ODMOpenSfMStage("opensfm", args).process(args, outputs)
-                out_path = os.path.join(self.project, "opensfm", "undistorted", "images", "a.tif")
+                out_path = os.path.join(self.project, "opensfm", "undistorted", "images", "a.jpg.tif")
                 with open(out_path, "rb") as f:
                     results[mode] = f.read()
                 undistorted = cv2.imread(out_path)
