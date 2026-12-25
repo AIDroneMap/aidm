@@ -191,7 +191,7 @@ download() {
         mkdir -p "$(dirname "$zip")"
         local delays=(10 20 40 60 60 60 60)
         local deadline=$((SECONDS + 360))
-        local delay remaining reason=""
+        local delay remaining tmp reason=""
         for delay in 0 "${delays[@]}"; do
             if [ "$delay" -gt 0 ]; then
                 if [ "$((SECONDS + delay))" -ge "$deadline" ]; then
@@ -204,11 +204,12 @@ download() {
             if [ "$remaining" -le 0 ]; then
                 break
             fi
-            if reason=$(curl -fsSL --connect-timeout 30 --speed-time 60 --speed-limit 1 --max-time "$remaining" -o "$zip.tmp" "$url" 2>&1); then
-                mv "$zip.tmp" "$zip"
+            tmp=$(mktemp "$zip.tmp.XXXXXX")
+            if reason=$(curl -fsSL --connect-timeout 30 --speed-time 60 --speed-limit 1 --max-time "$remaining" -o "$tmp" "$url" 2>&1); then
+                mv "$tmp" "$zip"
                 break
             fi
-            rm -f "$zip.tmp"
+            rm -f "$tmp"
             log "Download of $url failed: $reason"
         done
         if [ ! -f "$zip" ]; then

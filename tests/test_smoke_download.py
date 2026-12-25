@@ -110,7 +110,123 @@ class TestSmokeDownload(unittest.TestCase):
         self.assertEqual(sleeps, ["sleep 10", "sleep 20", "sleep 40", "sleep 60",
                                   "sleep 60", "sleep 60", "sleep 60"])
         self.assertFalse((self.cache / digest / "dataset.zip").exists())
-        self.assertFalse((self.cache / digest / "dataset.zip.tmp").exists())
+        self.assertEqual(list((self.cache / digest).glob("*.tmp*")), [])
+
+    @unittest.skipUnless(shutil.which("curl"), "curl is required for smoke download tests")
+    def test_overlapping_refused_download_does_not_remove_in_progress_file(self):
+        first_part = b"first half "
+        second_part = b"second half"
+        data = first_part + second_part
+        digest = hashlib.sha256(data).hexdigest()
+        started = threading.Event()
+        release = threading.Event()
+        lock = threading.Lock()
+        seen = 0
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                nonlocal seen
+                with lock:
+                    seen += 1
+                    index = seen
+                if index == 1:
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(first_part)
+                    self.wfile.flush()
+                    started.set()
+                    release.wait(timeout=10)
+                    self.wfile.write(second_part)
+                    self.wfile.flush()
+                else:
+                    self.send_response(403)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_port}/dataset.zip"
+
+        script = f'set -euo pipefail\nCACHE={shlex.quote(str(self.cache))}\n{self.helpers}\ndownload "$1" "$2"\n'
+        first = subprocess.Popen(
+            ["bash", "-c", script, "smoke-test-download", url, digest],
+            env=self.env,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+        )
+        try:
+            self.assertTrue(started.wait(timeout=10), "first download did not start")
+            second, _ = self.run_download(url, digest)
+            self.assertNotEqual(second.returncode, 0, second.stdout)
+            self.assertIn("403", second.stdout)
+        finally:
+            release.set()
+        first_out, _ = first.communicate(timeout=30)
+        self.assertEqual(first.returncode, 0, first_out)
+        target = self.cache / digest / "dataset.zip"
+        self.assertEqual(target.read_bytes(), data)
+        self.assertEqual(list((self.cache / digest).glob("*.tmp*")), [])
+
+    def test_deadline_bounds_max_time_and_stops_retries(self):
+        digest = "0" * 64
+        url = "http://127.0.0.1/dataset.zip"
+        max_times = self.work / "max-times"
+        script = f"""set -euo pipefail
+CACHE={shlex.quote(str(self.cache))}
+MAX_TIMES={shlex.quote(str(max_times))}
+SECONDS=0
+sleep_count=0
+sleep() {{
+    echo "sleep $*" >> "$CALLS"
+    sleep_count=$((sleep_count + 1))
+    if [ "$sleep_count" -eq 1 ]; then
+        SECONDS=$((SECONDS + $1 + 190))
+    else
+        SECONDS=$((SECONDS + $1 + 110))
+    fi
+}}
+curl() {{
+    while [ "$#" -gt 0 ]; do
+        if [ "$1" = "--max-time" ]; then
+            echo "$2" >> "$MAX_TIMES"
+            break
+        fi
+        shift
+    done
+    echo "curl: (22) The requested URL returned error: 403"
+    return 22
+}}
+{self.helpers}
+download "$1" "$2"
+"""
+        result = subprocess.run(
+            ["bash", "-c", script, "smoke-test-download", url, digest],
+            env=self.env,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            timeout=60,
+        )
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn(f"could not download {url}:", result.stdout)
+        self.assertIn("403", result.stdout)
+        sleeps = self.calls.read_text().splitlines() if self.calls.exists() else []
+        budgets = [int(line) for line in max_times.read_text().splitlines()]
+        self.assertEqual(sleeps, ["sleep 10", "sleep 20"])
+        self.assertEqual(len(budgets), 3)
+        self.assertTrue(359 <= budgets[0] <= 360, budgets)
+        self.assertTrue(159 <= budgets[1] <= 160, budgets)
+        self.assertTrue(29 <= budgets[2] <= 30, budgets)
+        self.assertEqual(list((self.cache / digest).glob("*.tmp*")), [])
 
     @unittest.skipUnless(shutil.which("curl"), "curl is required for smoke download tests")
     def test_wrong_sha256_fails_with_existing_message(self):
