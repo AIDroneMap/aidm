@@ -349,5 +349,248 @@ class TestMemory(OrthophotoTestCase):
         self.assertLess(peak, self.ONE_BAND)
 
 
+import subprocess
+import zipfile
+from types import SimpleNamespace
+
+from osgeo import gdal, osr
+
+from modules import config as odm_config
+
+
+def write_ms_raster(path, data, gdal_dtype=gdal.GDT_Float32, origin_x=ORIGIN_X, origin_y=ORIGIN_Y,
+                    pixel=PIXEL, block=256, nodata=None):
+    """Write a tiled multi-band GeoTIFF with the last band marked as Alpha."""
+    count, height, width = data.shape
+    drv = gdal.GetDriverByName("GTiff")
+    ds = drv.Create(path, width, height, count, gdal_dtype,
+                    ["TILED=YES", "BLOCKXSIZE=%d" % block, "BLOCKYSIZE=%d" % block, "COMPRESS=DEFLATE"])
+    ds.SetGeoTransform((origin_x, pixel, 0, origin_y, 0, -pixel))
+    srs = osr.SpatialReference()
+    srs.ImportFromEPSG(32617)
+    ds.SetProjection(srs.ExportToWkt())
+    for idx in range(count):
+        ds.GetRasterBand(idx + 1).WriteArray(data[idx])
+    ds.GetRasterBand(count).SetColorInterpretation(gdal.GCI_AlphaBand)
+    if nodata is not None:
+        for idx in range(1, count + 1):
+            ds.GetRasterBand(idx).SetNoDataValue(nodata)
+    ds.FlushCache()
+    ds = None
+
+
+def synthetic_ms_float(width=512, height=512, bands=5):
+    """Float32 reflectance-like bands in [0.05, 0.85] with empty 0 border and alpha."""
+    data = np.zeros((bands, height, width), dtype=np.float32)
+    margin = max(1, min(width, height) // 8)
+    inner_w = width - 2 * margin
+    grad = np.linspace(0.05, 0.85, inner_w, dtype=np.float32)
+    for b in range(bands - 1):
+        scale = 1.0 - 0.1 * b
+        data[b, margin:height - margin, margin:width - margin] = grad[None, :] * scale
+    data[bands - 1, margin:height - margin, margin:width - margin] = 255.0
+    return data
+
+
+def gdalinfo_text(path):
+    return subprocess.run(["gdalinfo", path], check=True, capture_output=True, text=True).stdout
+
+
+def band_nodata_lines(path):
+    return [line.strip() for line in gdalinfo_text(path).splitlines() if "NoData" in line]
+
+
+def kmz_entry_hashes(path):
+    """Compare KMZ archive contents without ZIP member timestamps."""
+    with zipfile.ZipFile(path) as zf:
+        return {name: hashlib.sha256(zf.read(name)).hexdigest() for name in sorted(zf.namelist())}
+
+
+def tree_hashes(root):
+    result = {}
+    for dirpath, _, filenames in os.walk(root):
+        for fn in sorted(filenames):
+            full = os.path.join(dirpath, fn)
+            rel = os.path.relpath(full, root)
+            result[rel] = sha256(full)
+    return result
+
+
+class FakePhoto:
+    def __init__(self, thermal=False):
+        self._thermal = thermal
+        self.utc_time = None
+
+    def is_thermal(self):
+        return self._thermal
+
+
+class FakeReconstruction:
+    def __init__(self, photos):
+        self.photos = photos
+
+    def has_gcp(self):
+        return False
+
+
+class TestReflectanceNoData(OrthophotoTestCase):
+    def make_args(self, **overrides):
+        defaults = dict(
+            radiometric_calibration="camera",
+            crop=0,
+            boundary="",
+            orthophoto_no_tiled=False,
+            orthophoto_compression="DEFLATE",
+            max_concurrency=1,
+            optimize_disk_space=False,
+            orthophoto_png=False,
+            orthophoto_kmz=False,
+            tiles=False,
+            cog=False,
+        )
+        defaults.update(overrides)
+        return SimpleNamespace(**defaults)
+
+    def make_tree(self):
+        return SimpleNamespace(path=lambda *parts: os.path.join(self.tmp, *parts))
+
+    def run_post(self, tif_path, tiles_dir, args, reconstruction):
+        orthophoto.post_orthophoto_steps(
+            args, "", tif_path, tiles_dir, resolution=50.0,
+            reconstruction=reconstruction, tree=self.make_tree(), embed_gcp_meta=False,
+        )
+
+    def assert_same_bands(self, actual, expected, check_overviews=False):
+        da = gdal.Open(actual)
+        de = gdal.Open(expected)
+        try:
+            self.assertEqual(da.RasterCount, de.RasterCount)
+            for idx in range(1, de.RasterCount + 1):
+                ba = da.GetRasterBand(idx)
+                be = de.GetRasterBand(idx)
+                self.assertEqual(ba.GetColorInterpretation(), be.GetColorInterpretation())
+                np.testing.assert_array_equal(ba.ReadAsArray(), be.ReadAsArray(), err_msg="band %d" % idx)
+                if check_overviews:
+                    self.assertEqual(ba.GetOverviewCount(), be.GetOverviewCount())
+                    self.assertGreater(ba.GetOverviewCount(), 0)
+                    for ovr in range(ba.GetOverviewCount()):
+                        np.testing.assert_array_equal(
+                            ba.GetOverview(ovr).ReadAsArray(),
+                            be.GetOverview(ovr).ReadAsArray(),
+                            err_msg="band %d overview %d" % (idx, ovr),
+                        )
+        finally:
+            da = None
+            de = None
+
+    def test_calibrated_multispectral_sets_nodata_and_keeps_derived_outputs(self):
+        data = synthetic_ms_float(256, 256, bands=5)
+        marked_dir = os.path.join(self.tmp, "marked")
+        base_dir = os.path.join(self.tmp, "base")
+        os.makedirs(marked_dir)
+        os.makedirs(base_dir)
+        marked_tif = os.path.join(marked_dir, "odm_orthophoto.tif")
+        base_tif = os.path.join(base_dir, "odm_orthophoto.tif")
+        write_ms_raster(marked_tif, data)
+        write_ms_raster(base_tif, data)
+
+        recon = FakeReconstruction([FakePhoto(thermal=False)])
+        self.run_post(marked_tif, os.path.join(marked_dir, "tiles"),
+                      self.make_args(orthophoto_png=True, orthophoto_kmz=True, tiles=True), recon)
+        self.run_post(base_tif, os.path.join(base_dir, "tiles"),
+                      self.make_args(radiometric_calibration="none",
+                                     orthophoto_png=True, orthophoto_kmz=True, tiles=True), recon)
+
+        self.assertEqual(band_nodata_lines(marked_tif), ["NoData Value=0"] * 5)
+        self.assertEqual(band_nodata_lines(base_tif), [])
+        self.assert_same_bands(marked_tif, base_tif)
+
+        self.assertEqual(sha256(os.path.join(marked_dir, "odm_orthophoto.png")),
+                         sha256(os.path.join(base_dir, "odm_orthophoto.png")))
+        self.assertEqual(kmz_entry_hashes(os.path.join(marked_dir, "odm_orthophoto.kmz")),
+                         kmz_entry_hashes(os.path.join(base_dir, "odm_orthophoto.kmz")))
+        self.assertEqual(tree_hashes(os.path.join(marked_dir, "tiles")),
+                         tree_hashes(os.path.join(base_dir, "tiles")))
+
+    def test_calibrated_multispectral_cog_and_build_overviews(self):
+        parsed = odm_config.config(["--project-path", self.tmp, "--build-overviews"])
+        self.assertTrue(parsed.cog)
+
+        data = synthetic_ms_float(512, 512, bands=5)
+        marked_tif = self.path("marked_cog.tif")
+        base_tif = self.path("base_cog.tif")
+        write_ms_raster(marked_tif, data)
+        write_ms_raster(base_tif, data)
+
+        recon = FakeReconstruction([FakePhoto(thermal=False)])
+        self.run_post(marked_tif, self.path("t1"), self.make_args(cog=parsed.cog), recon)
+        self.run_post(base_tif, self.path("t2"),
+                      self.make_args(radiometric_calibration="none", cog=parsed.cog), recon)
+
+        self.assertEqual(band_nodata_lines(marked_tif), ["NoData Value=0"] * 5)
+        self.assertEqual(band_nodata_lines(base_tif), [])
+        self.assertIn("Overviews: 256x256", gdalinfo_text(marked_tif))
+        self.assert_same_bands(marked_tif, base_tif, check_overviews=True)
+
+    def test_split_merge_preserves_nodata_and_keeps_derived_outputs(self):
+        data = synthetic_ms_float(256, 256, bands=5)
+        recon = FakeReconstruction([FakePhoto(thermal=False)])
+
+        def run_split(radiometric_calibration, tag):
+            work = os.path.join(self.tmp, tag)
+            os.makedirs(work)
+            pairs = []
+            for idx, offset in enumerate((0.0, 64.0)):
+                ortho = os.path.join(work, "sub%d.tif" % idx)
+                feathered = os.path.join(work, "sub%d_feathered.tif" % idx)
+                cut = os.path.join(work, "sub%d_cut.tif" % idx)
+                ox = ORIGIN_X + offset * PIXEL
+                write_ms_raster(ortho, data, origin_x=ox)
+                write_ms_raster(cut, np.zeros_like(data), origin_x=ox)
+                self.run_post(ortho, os.path.join(work, "sub%d_tiles" % idx),
+                              self.make_args(radiometric_calibration=radiometric_calibration), recon)
+                orthophoto.feather_raster(ortho, feathered, blend_distance=8)
+                pairs.append((feathered, cut))
+
+            merged = os.path.join(work, "odm_orthophoto.tif")
+            orthophoto.merge(pairs, merged, orthophoto.get_orthophoto_vars(self.make_args()), max_workers=1)
+            self.run_post(merged, os.path.join(work, "tiles"),
+                          self.make_args(radiometric_calibration=radiometric_calibration,
+                                         orthophoto_png=True, orthophoto_kmz=True, tiles=True, cog=True), recon)
+            return work, pairs[0][0], merged
+
+        marked_dir, marked_sub, marked_merged = run_split("camera", "split_marked")
+        base_dir, _, base_merged = run_split("none", "split_base")
+
+        self.assertEqual(band_nodata_lines(marked_sub), ["NoData Value=0"] * 5)
+        self.assertEqual(band_nodata_lines(marked_merged), ["NoData Value=0"] * 5)
+        self.assertEqual(band_nodata_lines(base_merged), [])
+        self.assert_same_bands(marked_merged, base_merged)
+
+        self.assertEqual(sha256(os.path.join(marked_dir, "odm_orthophoto.png")),
+                         sha256(os.path.join(base_dir, "odm_orthophoto.png")))
+        self.assertEqual(kmz_entry_hashes(os.path.join(marked_dir, "odm_orthophoto.kmz")),
+                         kmz_entry_hashes(os.path.join(base_dir, "odm_orthophoto.kmz")))
+        self.assertEqual(tree_hashes(os.path.join(marked_dir, "tiles")),
+                         tree_hashes(os.path.join(base_dir, "tiles")))
+
+    def test_integer_uncalibrated_and_thermal_are_unchanged(self):
+        cases = [
+            ("uint8", np.zeros((4, 128, 128), dtype=np.uint8), gdal.GDT_Byte, "camera", [FakePhoto(False)]),
+            ("uint16", np.zeros((5, 128, 128), dtype=np.uint16), gdal.GDT_UInt16, "camera", [FakePhoto(False)]),
+            ("uncalibrated", synthetic_ms_float(128, 128, bands=5), gdal.GDT_Float32, "none", [FakePhoto(False)]),
+            ("mixed_thermal", synthetic_ms_float(128, 128, bands=5), gdal.GDT_Float32, "camera",
+             [FakePhoto(False), FakePhoto(True)]),
+            ("lwir_thermal", synthetic_ms_float(128, 128, bands=2), gdal.GDT_Float32, "camera", [FakePhoto(True)]),
+        ]
+        for label, data, gdal_dtype, cal, photos in cases:
+            with self.subTest(case=label):
+                tif = self.path("%s.tif" % label)
+                write_ms_raster(tif, data, gdal_dtype=gdal_dtype)
+                self.run_post(tif, self.path("%s_tiles" % label),
+                              self.make_args(radiometric_calibration=cal), FakeReconstruction(photos))
+                self.assertEqual(band_nodata_lines(tif), [])
+
+
 if __name__ == '__main__':
     unittest.main()

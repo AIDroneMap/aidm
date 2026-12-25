@@ -159,7 +159,78 @@ def generate_tfw(orthophoto_file):
         log.WARNING("Cannot create .tfw for %s: %s" % (orthophoto_file, str(e)))
 
 
+FLOAT_DATA_TYPES = (gdal.GDT_Float32, gdal.GDT_Float64)
+
+
+def _is_float_raster(ds):
+    return ds.RasterCount > 0 and all(
+        ds.GetRasterBand(idx).DataType in FLOAT_DATA_TYPES
+        for idx in range(1, ds.RasterCount + 1)
+    )
+
+
+def is_reflectance_job(args, reconstruction):
+    """Return True when radiometric calibration produces reflectance on every band."""
+    if args.radiometric_calibration == "none":
+        return False
+    if not reconstruction.photos:
+        return False
+    return not any(photo.is_thermal() for photo in reconstruction.photos)
+
+
+def set_nodata_value(raster_path, value=0):
+    """Set the nodata value on every band of a floating point GeoTIFF."""
+    ds = gdal.Open(raster_path, gdal.GA_Update)
+    if ds is None:
+        log.WARNING("Cannot open %s to set nodata value" % raster_path)
+        return False
+    try:
+        if not _is_float_raster(ds):
+            return False
+        for idx in range(1, ds.RasterCount + 1):
+            ds.GetRasterBand(idx).SetNoDataValue(value)
+        ds.FlushCache()
+        return True
+    finally:
+        ds = None
+
+
+def clear_nodata_value(raster_path, value=0):
+    """Remove the nodata value when it matches value on a floating point GeoTIFF."""
+    ds = gdal.Open(raster_path, gdal.GA_ReadOnly)
+    if ds is None:
+        return False
+    try:
+        if not _is_float_raster(ds):
+            return False
+        if not any(ds.GetRasterBand(idx).GetNoDataValue() == value
+                   for idx in range(1, ds.RasterCount + 1)):
+            return False
+    finally:
+        ds = None
+
+    ds = gdal.Open(raster_path, gdal.GA_Update)
+    if ds is None:
+        log.WARNING("Cannot open %s to clear nodata value" % raster_path)
+        return False
+    try:
+        for idx in range(1, ds.RasterCount + 1):
+            if ds.GetRasterBand(idx).GetNoDataValue() == value:
+                ds.GetRasterBand(idx).DeleteNoDataValue()
+        ds.FlushCache()
+        return True
+    finally:
+        ds = None
+
+
 def post_orthophoto_steps(args, bounds_file_path, orthophoto_file, orthophoto_tiles_dir, resolution, reconstruction, tree, embed_gcp_meta=False):
+    mark_nodata = is_reflectance_job(args, reconstruction)
+    # A merged orthophoto from a split job already carries nodata=0 from its
+    # feathered submodel inputs. Clear it while building derived outputs so
+    # their scaling and masks match an unmarked raster.
+    if mark_nodata and (args.crop > 0 or args.boundary or args.orthophoto_png or args.orthophoto_kmz or args.tiles):
+        clear_nodata_value(orthophoto_file, 0)
+
     if args.crop > 0 or args.boundary:
         Cropper.crop(bounds_file_path, orthophoto_file, get_orthophoto_vars(args), keep_original=not args.optimize_disk_space, warp_options=['-dstalpha'])
 
@@ -173,6 +244,9 @@ def post_orthophoto_steps(args, bounds_file_path, orthophoto_file, orthophoto_ti
 
     if args.tiles:
         generate_orthophoto_tiles(orthophoto_file, orthophoto_tiles_dir, args.max_concurrency, resolution)
+
+    if mark_nodata:
+        set_nodata_value(orthophoto_file, 0)
 
     if args.cog:
         convert_to_cogeo(orthophoto_file, max_workers=args.max_concurrency, compression=args.orthophoto_compression)
