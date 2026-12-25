@@ -114,6 +114,20 @@ def vignette_map(photo):
     
     return None, None, None
 
+def has_radiometric_calibration(photo, use_sun_sensor=True):
+    """
+    Return True when photo is thermal or carries data that radiometric
+    calibration uses: horizontal irradiance, a usable sun sensor value when
+    use_sun_sensor is True, or calibration coefficients.
+    """
+    if photo.is_thermal():
+        return True
+    if photo.get_horizontal_irradiance() is not None:
+        return True
+    if use_sun_sensor and photo.get_sun_sensor() and photo.has_geo():
+        return True
+    return any(c is not None for c in photo.get_radiometric_calibration())
+
 def dn_to_reflectance(photo, image, use_sun_sensor=True):
     radiance = dn_to_radiance(photo, image)
     irradiance = compute_irradiance(photo, use_sun_sensor=use_sun_sensor)

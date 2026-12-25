@@ -4,6 +4,7 @@ import json
 from modules import context
 from modules import image_files
 from modules import io
+from modules import multispectral
 from modules import types
 from modules.photo import PhotoCorruptedException, PhotoUnsupportedException, sanitize_band_name
 from modules import log
@@ -402,6 +403,17 @@ class ODMLoadDatasetStage(types.ODM_Stage):
         if args.rolling_shutter and not reconstruction.is_georeferenced():
             log.WARNING("Reconstruction is not georeferenced, disabling rolling shutter correction")
             args.rolling_shutter = False
+
+        # Radiometric calibration needs thermal photos or calibration data
+        if args.radiometric_calibration != "none":
+            use_sun_sensor = args.radiometric_calibration == "camera+sun"
+            if not any(multispectral.has_radiometric_calibration(p, use_sun_sensor=use_sun_sensor) for p in photos):
+                reason = ("No photo is thermal or carries irradiance, a sun sensor value with a position, "
+                          "or calibration coefficients"
+                          if use_sun_sensor else
+                          "No photo is thermal or carries irradiance or calibration coefficients")
+                log.WARNING("%s, disabling --radiometric-calibration %s" % (reason, args.radiometric_calibration))
+                args.radiometric_calibration = "none"
         
         # GPS Z offset
         if 'gps_z_offset_is_set' in args:
