@@ -1,11 +1,11 @@
 import os, re, traceback, sys
 
 from modules import context
+from modules import osfm
 from modules import types
 from modules import io
 from modules import system
 from modules import log
-from modules.osfm import is_submodel
 
 from stages.dataset import ODMLoadDatasetStage
 from stages.run_opensfm import ODMOpenSfMStage
@@ -93,7 +93,7 @@ def find_earlier_run_outputs(args, outputs):
     project_path = args.project_path
     reconstruction = outputs.get('reconstruction')
     is_large = bool(outputs.get('large'))
-    submodel_run = is_submodel(tree.opensfm)
+    submodel_run = osfm.is_submodel(tree.opensfm)
     is_georef = reconstruction is not None and reconstruction.is_georeferenced()
     has_gcp = reconstruction is not None and reconstruction.has_gcp()
     has_bounds = (
