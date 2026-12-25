@@ -52,7 +52,7 @@ def angles(omega, phi):
     return {"omega": omega, "phi": phi, "kappa": 0.0}
 
 
-def job(positions, tilt=np.eye(3), headings=BACK_AND_FORTH, wrong_heights=0, gps_noise=GPS_NOISE, height=True, opk=None):
+def job(positions, tilt=np.eye(3), headings=BACK_AND_FORTH, wrong_heights=0, gps_noise=GPS_NOISE, height=True, opk=None, orientation=1):
     """
     :param positions true positions of the cameras
     :param tilt turns all cameras, or each one. They look straight down give or take 4 degrees
@@ -82,7 +82,8 @@ def job(positions, tilt=np.eye(3), headings=BACK_AND_FORTH, wrong_heights=0, gps
         shot = reconstruction.create_shot("%03d.jpg" % i, "camera", pose)
         metadata = pymap.ShotMeasurements()
         metadata.gps_position.value = measured[i]
-        metadata.orientation.value = 1
+        if orientation is not None:
+            metadata.orientation.value = orientation
         shot.metadata = metadata
         photos.append(SimpleNamespace(filename=shot.id, band_name="RGB", band_index=0,
                                       has_opk=lambda: opk is not None, **(opk or angles(0, 0))))
@@ -101,6 +102,7 @@ class TestLean(unittest.TestCase):
 
     def test_heights_that_climb_tilt_the_model(self):
         for name, survey in (("no angles", {}),
+                             ("no orientation tag", {"orientation": None}),
                              ("angles straight down", {"opk": angles(0, 0)}),
                              ("narrow survey", {"positions": lines(width=30)}),
                              ("lines across the slope of the heights", {"wrong_heights": 0.7 * lines()[:, 1]}),

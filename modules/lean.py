@@ -103,11 +103,15 @@ def warn_about_false_heights(reconstruction, photos):
     if from_angles and common_lean(from_angles) >= MIN_LEAN:
         return
 
+    def camera(shot):
+        orientation = shot.metadata.orientation
+        return align.get_horizontal_and_vertical_directions(
+            shot.pose.get_rotation_matrix(), orientation.value if orientation.has_value else 1)
+
     shots = [s for s in reconstruction.shots.values() if s.metadata.gps_position.has_value]
     lean = lean_from_heights([s.pose.get_origin() for s in shots],
                              [s.metadata.gps_position.value for s in shots],
-                             [align.get_horizontal_and_vertical_directions(
-                                 s.pose.get_rotation_matrix(), s.metadata.orientation.value) for s in shots])
+                             [camera(s) for s in shots])
     if lean is not None:
         log.WARNING("The cameras of the model lean about %.0f degrees to the same side. If the photos look straight down, "
                     "their heights are probably wrong and have tilted the model. To leave the heights out, run the job "
