@@ -9,6 +9,8 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 MIRROR = "https://github.com/AIDroneMap/aidm-eigen-mirror.git"
 GITLAB = "https://gitlab.com/libeigen/eigen.git"
+MAPMAP = "https://github.com/dthuerck/mapmap_cpu.git"
+RAYINT = "https://github.com/pierotofy/rayint.git"
 
 
 @unittest.skipUnless(shutil.which("cmake"), "CMake is required for SuperBuild tests")
@@ -57,7 +59,8 @@ class TestEigenMirror(unittest.TestCase):
         self.assertEqual((build / "eigen34-GIT_REPOSITORY").read_text(), MIRROR)
         self.assertEqual((build / "eigen34-GIT_TAG").read_text(),
                          "7176ae16238ded7fb5ed30a7f5215825b3abd134")
-        self.assertEqual((build / "draco-GIT_TAG").read_text(), "383")
+        self.assertEqual((build / "draco-GIT_TAG").read_text(),
+                         "378178e2d896440f1f28f8492cb8bf50206bbfc2")
         self.assertEqual((build / "mve-install-set").read_text(), "1")
         self.assertEqual((build / "mve-INSTALL_COMMAND").read_text(), "")
         config = (build / "draco-GIT_CONFIG").read_text()
@@ -196,6 +199,63 @@ class TestEigenMirror(unittest.TestCase):
         result = self.configure_texturing("https://example.org/changed-pin.tar.gz")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("The mvs-texturing Eigen pin changed", result.stdout)
+
+    def configure_nested_git(self, name, repository, tag):
+        source = self.work / "nested"
+        source.mkdir()
+        # The minimum version of mvs-texturing itself, which sets the policies
+        # the hook runs under.
+        (source / "CMakeLists.txt").write_text(
+            'cmake_minimum_required(VERSION 3.1)\n'
+            'project(Texturing NONE)\n'
+            'include(ExternalProject)\n'
+            f'externalproject_add({name}\n'
+            f'  GIT_REPOSITORY {repository}\n'
+            f'  GIT_TAG {tag}\n'
+            '  UPDATE_COMMAND ""\n'
+            '  SOURCE_DIR "${CMAKE_SOURCE_DIR}/elibs/nested"\n'
+            '  CONFIGURE_COMMAND "" BUILD_COMMAND "" INSTALL_COMMAND "")\n'
+            'foreach(prop GIT_REPOSITORY GIT_TAG SOURCE_DIR UPDATE_COMMAND INSTALL_COMMAND)\n'
+            f'  get_property(value TARGET {name} PROPERTY _EP_${{prop}})\n'
+            '  file(WRITE "${CMAKE_BINARY_DIR}/${prop}" "${value}")\n'
+            'endforeach()\n')
+        return self.run_cmd(
+            "cmake", "-S", str(source), "-B", str(self.work / "nested-build"),
+            "-DCMAKE_PROJECT_Texturing_INCLUDE:FILEPATH=" +
+            str(ROOT / "SuperBuild/cmake/EigenMirror.cmake"), check=False)
+
+    def check_nested_git(self, name, repository, tag, commit):
+        result = self.configure_nested_git(name, repository, tag)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        build = self.work / "nested-build"
+        self.assertEqual((build / "GIT_TAG").read_text(), commit)
+        self.assertEqual((build / "GIT_REPOSITORY").read_text(), repository)
+        self.assertEqual((build / "SOURCE_DIR").read_text(),
+                         str(self.work / "nested/elibs/nested"))
+        self.assertEqual((build / "UPDATE_COMMAND").read_text(), "")
+        self.assertEqual((build / "INSTALL_COMMAND").read_text(), "")
+
+    def test_mapmap_is_cloned_by_full_commit(self):
+        self.check_nested_git("ext_mapmap", MAPMAP, "fa526e0",
+                              "fa526e0963ca3e431a02aa7b9e87b85ba8a8e304")
+
+    def test_rayint_is_cloned_by_full_commit(self):
+        self.check_nested_git("ext_rayint", RAYINT, "cuda",
+                              "ad9f826a8b134090511709e5813a8ba56dc2e837")
+
+    def check_changed_nested_git(self, name, repository, tag):
+        result = self.configure_nested_git(name, repository, tag)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn(f"The mvs-texturing {name} pin changed", result.stdout)
+
+    def test_changed_mapmap_tag_stops_the_build(self):
+        self.check_changed_nested_git("ext_mapmap", MAPMAP, "0123abc")
+
+    def test_changed_rayint_tag_stops_the_build(self):
+        self.check_changed_nested_git("ext_rayint", RAYINT, "master")
+
+    def test_changed_rayint_repository_stops_the_build(self):
+        self.check_changed_nested_git("ext_rayint", "https://example.org/rayint.git", "cuda")
 
 
 if __name__ == "__main__":
