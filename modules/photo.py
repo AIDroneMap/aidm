@@ -321,6 +321,19 @@ class ODM_Photo:
             self.dls_roll = geo_entry.roll
         self.gps_xy_stddev = geo_entry.horizontal_accuracy
         self.gps_z_stddev = geo_entry.vertical_accuracy
+        self.drop_position_without_fix()
+
+    def drop_position_without_fix(self):
+        """
+        Remove a position at exactly latitude 0, longitude 0.
+
+        A camera without a GPS fix often writes it. The altitude stays, since
+        one photo without it turns the altitudes off for the whole job.
+        """
+        if self.latitude == 0 and self.longitude == 0:
+            log.WARNING("%s has no GPS fix (latitude 0, longitude 0), it counts as a photo without a position" % self.filename)
+            self.latitude = self.longitude = None
+            self.omega = self.phi = self.kappa = None
 
     def parse_exif_values(self, _path_file):
         # Disable exifread log
@@ -429,12 +442,6 @@ class ODM_Photo:
                 
             except Exception as e:
                 log.WARNING("Cannot read extended EXIF tags for %s: %s" % (self.filename, str(e)))
-
-            # Warn if GPS coordinates are suspiciously wrong
-            if self.latitude is not None and self.latitude == 0 and \
-                self.longitude is not None and self.longitude == 0:
-                log.WARNING("%s has GPS position (0,0), possibly corrupted" % self.filename)
-
 
             # Extract XMP tags
             f.seek(0)
@@ -666,6 +673,7 @@ class ODM_Photo:
         self.band_name = sanitize_band_name(self.band_name)
 
         self.compute_focal(tags, merged_xtags)
+        self.drop_position_without_fix()
         self.compute_opk()
 
     def read_gimbal_angles(self, xtags):

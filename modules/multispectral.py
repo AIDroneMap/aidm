@@ -134,7 +134,8 @@ def compute_irradiance(photo, use_sun_sensor=True):
 
     # TODO: support for calibration panels
 
-    if use_sun_sensor and photo.get_sun_sensor():
+    # The angle of the sun depends on the position
+    if use_sun_sensor and photo.get_sun_sensor() and photo.has_geo():
         # Estimate it
         dls_orientation_vector = np.array([0,0,-1])
         sun_vector_ned, sensor_vector_ned, sun_sensor_angle, \
@@ -162,7 +163,7 @@ def compute_irradiance(photo, use_sun_sensor=True):
         horizontal_irradiance = direct_irradiance * np.sin(solar_elevation) + scattered_irradiance
         return horizontal_irradiance
     elif use_sun_sensor:
-        log.WARNING("No sun sensor values found for %s" % photo.filename)
+        log.WARNING("No sun sensor values or no position found for %s" % photo.filename)
     
     return 1.0
 

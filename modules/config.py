@@ -805,8 +805,9 @@ def config(argv=None, parser=None):
                         'After grouping images into clusters, images '
                         'that are closer than this radius to a cluster '
                         'are added to the cluster. This is done to ensure '
-                        'that neighboring submodels overlap. All images' \
-                        'need GPS information. Default: %(default)s')
+                        'that neighboring submodels overlap. Images need GPS '
+                        'information. When at most one image in ten has none, '
+                        'those images are left out. Default: %(default)s')
 
     parser.add_argument('--split-image-groups',
                         metavar='<path string>',
