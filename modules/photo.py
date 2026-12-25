@@ -1,5 +1,6 @@
 import io
 import logging
+import math
 import re
 import os
 import struct
@@ -19,6 +20,10 @@ from opensfm.geo import opk_from_ypr
 
 # XMP packets sit near the start of the file, so read this much first
 XMP_PREFIX_SIZE = 1024 * 1024
+
+# In degrees. A camera that looks less far down meets the ground more than 11
+# flight heights away, or never
+MIN_ANGLE_BELOW_HORIZON = 5
 
 projections = ['perspective', 'fisheye', 'fisheye_opencv', 'brown', 'dual', 'equirectangular', 'spherical']
 
@@ -667,7 +672,8 @@ class ODM_Photo:
 
         They only have a meaning together: a gimbal can write a roll of 180
         with a yaw that is turned by 180, for a camera that did not move.
-        Without a usable gimbal yaw the angles stay as they are.
+        Without a usable gimbal yaw the angles stay as they are. When all
+        three are 0 the drone does not know them, and the photo has no angles.
         """
         try:
             angles = [self.get_xmp_tag(xtags, 'drone-dji:Gimbal%sDegree' % name) for name in ('Yaw', 'Pitch', 'Roll')]
@@ -678,8 +684,11 @@ class ODM_Photo:
             log.WARNING("Cannot read gimbal angles for %s: %s" % (self.filename, str(e)))
             return
 
-        # Some small DJI models write 0 for a gimbal yaw that they do not know
+        # Some small DJI models write 0 for a gimbal yaw that they do not know,
+        # and others, such as the Mini 2, write 0 for all three angles
         if yaw == 0 and roll == 0:
+            if pitch == 0:
+                self.yaw = self.pitch = self.roll = None
             return
 
         self.yaw, self.pitch, self.roll = yaw, pitch, roll
@@ -1037,7 +1046,15 @@ class ODM_Photo:
                 ]
             ).lower()
 
-    def to_opensfm_exif(self, rolling_shutter = False, rolling_shutter_readout = 0, gps_accuracy = 10.0):
+    def to_opensfm_exif(self, rolling_shutter = False, rolling_shutter_readout = 0, gps_accuracy = 10.0, horizon_angles = False):
+        """
+        Return the metadata that OpenSfM reads for this photo.
+
+        OpenSfM pairs the photos by the point where the camera axis meets the
+        ground. Near the horizon that point is too far away to be of use, so
+        the angles of such a photo are left out and its position counts,
+        unless horizon_angles is set.
+        """
         capture_time = 0.0
         if self.utc_time is not None:
             capture_time = self.utc_time / 1000.0
@@ -1073,7 +1090,7 @@ class ODM_Photo:
             "camera": self.camera_id()
         }
 
-        if self.has_opk():
+        if self.has_opk() and (horizon_angles or self.looks_at_ground()):
             d['opk'] = {
                 'omega': self.omega,
                 'phi': self.phi,
@@ -1102,6 +1119,13 @@ class ODM_Photo:
             self.phi is not None and \
             self.kappa is not None
     
+    def looks_at_ground(self):
+        """True when the camera looks at least MIN_ANGLE_BELOW_HORIZON down, by its omega and phi."""
+        # The share of the viewing direction that points down:
+        # 1 at nadir, 0 at the horizon, negative above it
+        down = math.cos(math.radians(self.omega)) * math.cos(math.radians(self.phi))
+        return down >= math.sin(math.radians(MIN_ANGLE_BELOW_HORIZON))
+
     def has_speed(self):
         return self.speed_x is not None and \
                 self.speed_y is not None and \

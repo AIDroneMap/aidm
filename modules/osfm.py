@@ -348,6 +348,14 @@ class OSFMContext:
                 else:
                     log.WARNING("Georeferenced reconstruction, ignoring --matcher-order")
 
+            # The photos of an orbit that aims at its centre share one point on
+            # the ground, so the graph pairs them at random. Also pair every
+            # photo with the 3 before and the 3 after it by file name. Not when
+            # a photo has no position: OpenSfM then pairs it with all others,
+            # but only while no other choice of pairs is set.
+            if matcher_graph_rounds > 0 and reconstruction.is_georeferenced() and reconstruction.has_geotagged_photos():
+                config.append("matching_order_neighbors: 6")
+
             if args.camera_lens != 'auto':
                 config.append("camera_projection_type: %s" % args.camera_lens.upper())
 
@@ -459,7 +467,7 @@ class OSFMContext:
         if not io.dir_exists(metadata_dir) or rerun:
             self.run('extract_metadata')
     
-    def photos_to_metadata(self, photos, rolling_shutter, rolling_shutter_readout, gps_accuracy, rerun=False):
+    def photos_to_metadata(self, photos, rolling_shutter, rolling_shutter_readout, gps_accuracy, rerun=False, horizon_angles=False):
         metadata_dir = self.path("exif")
 
         if io.dir_exists(metadata_dir) and not rerun:
@@ -475,7 +483,7 @@ class OSFMContext:
         data = DataSet(self.opensfm_project_path)
 
         for p in photos:
-            d = p.to_opensfm_exif(rolling_shutter, rolling_shutter_readout, gps_accuracy)
+            d = p.to_opensfm_exif(rolling_shutter, rolling_shutter_readout, gps_accuracy, horizon_angles)
             with open(os.path.join(metadata_dir, "%s.exif" % p.filename), 'w') as f:
                 f.write(json.dumps(d, indent=4))
 
