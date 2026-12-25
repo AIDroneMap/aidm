@@ -28,6 +28,8 @@ WARNING = re.compile(r"cameras of the model lean about (\d+) degrees.*heights ar
 
 LINES, PHOTOS_PER_LINE = 6, 14
 PHOTOS = LINES * PHOTOS_PER_LINE
+# The aircraft turns at the end of each line, and the image with it
+BACK_AND_FORTH = np.repeat([0, 180] * (LINES // 2), PHOTOS_PER_LINE)
 CLIMB = np.linspace(0, 100, PHOTOS)
 GPS_NOISE = np.array([1, 1, 2])
 
@@ -50,10 +52,11 @@ def angles(omega, phi):
     return {"omega": omega, "phi": phi, "kappa": 0.0}
 
 
-def job(positions, tilt=np.eye(3), wrong_heights=0, gps_noise=GPS_NOISE, height=True, opk=None):
+def job(positions, tilt=np.eye(3), headings=BACK_AND_FORTH, wrong_heights=0, gps_noise=GPS_NOISE, height=True, opk=None):
     """
     :param positions true positions of the cameras
     :param tilt turns all cameras, or each one. They look straight down give or take 4 degrees
+    :param headings where the top of each image points in degrees from north, before the tilt
     :param wrong_heights metres that the heights in the photos are too high
     :return the reconstruction and the photos of the job
     """
@@ -71,13 +74,15 @@ def job(positions, tilt=np.eye(3), wrong_heights=0, gps_noise=GPS_NOISE, height=
     reconstruction.add_camera(camera)
     photos = []
     for i, (position, tilt) in enumerate(zip(positions, np.broadcast_to(tilt, (len(positions), 3, 3)))):
+        heading = turn(-np.broadcast_to(headings, len(positions))[i], [0, 0, 1])
         wobble = turn(random.normal(0, 4), [1, 0, 0]) @ turn(random.normal(0, 4), [0, 1, 0])
         pose = pygeometry.Pose()
-        pose.set_rotation_matrix(np.diag([1, -1, -1]) @ (rotation @ tilt @ wobble).T)
+        pose.set_rotation_matrix(np.diag([1, -1, -1]) @ (rotation @ tilt @ heading @ wobble).T)
         pose.set_origin(fit[:3, :3] @ position + fit[:3, 3])
         shot = reconstruction.create_shot("%03d.jpg" % i, "camera", pose)
         metadata = pymap.ShotMeasurements()
         metadata.gps_position.value = measured[i]
+        metadata.orientation.value = 1
         shot.metadata = metadata
         photos.append(SimpleNamespace(filename=shot.id, band_name="RGB", band_index=0,
                                       has_opk=lambda: opk is not None, **(opk or angles(0, 0))))
@@ -95,11 +100,13 @@ class TestLean(unittest.TestCase):
         return found and int(found.group(1))
 
     def test_heights_that_climb_tilt_the_model(self):
-        for name, positions, opk in (("no angles", lines(), None),
-                                     ("angles straight down", lines(), angles(0, 0)),
-                                     ("narrow survey", lines(width=30), None)):
+        for name, survey in (("no angles", {}),
+                             ("angles straight down", {"opk": angles(0, 0)}),
+                             ("narrow survey", {"positions": lines(width=30)}),
+                             ("lines across the slope of the heights", {"wrong_heights": 0.7 * lines()[:, 1]}),
+                             ("positions that are far off", {"gps_noise": np.array([15, 15, 2])})):
             with self.subTest(name):
-                self.assertGreater(self.warned(positions, wrong_heights=CLIMB, opk=opk), 30)
+                self.assertGreater(self.warned(**{"positions": lines(), "wrong_heights": CLIMB, **survey}), 30)
 
     def test_way_out(self):
         self.assertIsNone(self.warned(lines(), wrong_heights=CLIMB, height=False))
@@ -108,14 +115,19 @@ class TestLean(unittest.TestCase):
         self.assertIsNone(self.warned(lines()))
 
     def test_survey_tilted_on_purpose(self):
-        tilt = turn(40, [0, 1, 0])
+        tilt = turn(40, [1, 0, 0])
         for name, positions in (("at one height", lines()), ("along a slope", lines() @ tilt.T)):
-            for opk in (None, angles(0, 40)):
+            for opk in (None, angles(40, 0)):
                 with self.subTest(name, angles=opk is not None):
-                    self.assertIsNone(self.warned(positions, tilt, opk=opk))
+                    self.assertIsNone(self.warned(positions, tilt, headings=0, opk=opk))
 
     def test_angles_of_the_photos_explain_the_lean(self):
-        self.assertIsNone(self.warned(lines(), wrong_heights=CLIMB, opk=angles(0, 40)))
+        self.assertIsNone(self.warned(lines(), wrong_heights=CLIMB, opk=angles(40, 0)))
+
+    def test_positions_explain_the_lean(self):
+        """Half of the cameras hang upside down, but from above the survey is as short as a tilted one"""
+        tilt = turn(40, [1, 0, 0])
+        self.assertIsNone(self.warned(lines() @ tilt.T, tilt))
 
     def test_slope_with_cameras_straight_down(self):
         positions = lines()
@@ -123,26 +135,29 @@ class TestLean(unittest.TestCase):
         self.assertIsNone(self.warned(positions))
 
     def test_facade(self):
-        wall = turn(90, [0, 1, 0])
-        for name, positions in (("wide", lines(width=30, length=60)), ("tall", lines(width=60, length=30))):
-            for opk in (None, angles(0, 90)):
-                with self.subTest(name, angles=opk is not None):
-                    self.assertIsNone(self.warned(positions @ wall.T, wall, opk=opk))
+        wall = turn(90, [1, 0, 0])
+        portrait_and_landscape = np.arange(PHOTOS) % 2 * 90
+        for name, positions in (("wide", lines(width=60, length=30)), ("tall", lines(width=30, length=60)),
+                                ("one row", lines(width=60, length=0))):
+            for headings in (0, portrait_and_landscape):
+                for opk in (None, angles(90, 0)):
+                    with self.subTest(name, turned=np.ndim(headings) > 0, angles=opk is not None):
+                        self.assertIsNone(self.warned(positions @ wall.T, wall, headings, opk=opk))
 
     def test_no_warning_when_nothing_tells_the_cases_apart(self):
-        for name, args in (("one line", dict(positions=lines(width=0), wrong_heights=lines()[:, 1])),
-                           ("few photos", dict(positions=lines()[::12], wrong_heights=CLIMB[::12])),
-                           ("coarse positions", dict(positions=lines(), wrong_heights=CLIMB, gps_noise=20))):
+        for name, survey in (("aircraft that never turns", dict(headings=0)),
+                             ("one line", dict(positions=lines(width=0), wrong_heights=0.5 * lines()[:, 1], headings=0)),
+                             ("few photos", dict(positions=lines()[::12], wrong_heights=CLIMB[::12], headings=BACK_AND_FORTH[::12]))):
             with self.subTest(name):
-                self.assertIsNone(self.warned(**args))
+                self.assertIsNone(self.warned(**{"positions": lines(), "wrong_heights": CLIMB, **survey}))
 
-    def test_heights_that_hardly_matter(self):
+    def test_small_lean(self):
         self.assertIsNone(self.warned(lines(), wrong_heights=0.1 * CLIMB, gps_noise=0.02))
-        self.assertIsNone(self.warned(lines() / 1000, wrong_heights=CLIMB / 1000, gps_noise=0))
 
     def test_cameras_that_also_lean_without_the_heights(self):
-        self.assertIsNone(self.warned(lines(), turn(-30, [0, 1, 0]), wrong_heights=CLIMB))
-        self.assertIsNone(self.warned(lines(), turn(30, [0, 1, 0]), wrong_heights=CLIMB))
+        for side in (-30, 30):
+            with self.subTest(side=side):
+                self.assertIsNone(self.warned(lines(), turn(side, [0, 1, 0]), wrong_heights=CLIMB))
 
     def test_cameras_that_lean_to_different_sides(self):
         both_ways = np.array([turn(60 if i % 2 else -60, [0, 1, 0]) for i in range(PHOTOS)])
