@@ -212,6 +212,8 @@ class ODMReport(types.ODM_Stage):
                         osfm_dem = os.path.join(osfm_stats_dir, "%s.png" % dem)
                         preview_ok = False
                         try:
+                            # GDAL would read the statistics of an earlier model from it
+                            remove_files([resized_dem_file + ".aux.xml"])
                             system.run("gdal_translate -outsize {} 0 \"{}\" \"{}\" --config GDAL_CACHEMAX {}%".format(image_target_size, dem_file, resized_dem_file, get_max_memory()))
 
                             log.INFO("Computing raster stats for %s" % resized_dem_file)
@@ -230,13 +232,12 @@ class ODMReport(types.ODM_Stage):
                         finally:
                             to_remove = [
                                 resized_dem_file,
-                                resized_dem_file + ".aux.xml",
                                 colored_dem,
                                 hillshade_dem,
                                 colored_hillshade_dem,
                             ]
                             if not preview_ok:
-                                to_remove.extend([osfm_dem, osfm_dem + ".aux.xml"])
+                                to_remove.extend([resized_dem_file + ".aux.xml", osfm_dem, osfm_dem + ".aux.xml"])
                             remove_files(to_remove)
             else:
                 log.WARNING("Cannot generate overlap diagram, cannot compute point cloud bounds")

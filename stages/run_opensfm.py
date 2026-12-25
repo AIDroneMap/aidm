@@ -106,8 +106,7 @@ class ODMOpenSfMStage(types.ODM_Stage):
 
         # We now switch to a geographic CRS
         if reconstruction.is_georeferenced() and (not io.file_exists(tree.opensfm_topocentric_reconstruction) or self.rerun()):
-            octx.run('export_geocoords --reconstruction --proj "%s" --offset-x %s --offset-y %s' % 
-                (reconstruction.georef.proj4(), reconstruction.georef.utm_east_offset, reconstruction.georef.utm_north_offset))
+            octx.export_geocoords(reconstruction.georef.proj4(), reconstruction.georef.utm_offset())
             shutil.move(tree.opensfm_reconstruction, tree.opensfm_topocentric_reconstruction)
             shutil.move(tree.opensfm_geocoords_reconstruction, tree.opensfm_reconstruction)
         else:
@@ -161,9 +160,9 @@ class ODMOpenSfMStage(types.ODM_Stage):
             if photo.band_name == primary_band_name:
                 return image
 
-            ainfo = alignment_info.get(photo.band_name)
-            if ainfo is not None:
-                return multispectral.align_image(image, ainfo['warp_matrix'], ainfo['dimension'])
+            align = alignment_info.get(photo.band_name)
+            if align is not None:
+                return align(photo, image)
             else:
                 log.WARNING("Cannot align %s, no alignment matrix could be computed. Band alignment quality might be affected." % (shot_id))
                 return image
@@ -196,7 +195,7 @@ class ODMOpenSfMStage(types.ODM_Stage):
                 s2p, p2s = multispectral.compute_band_maps(reconstruction.multi_camera, primary_band_name)
                 
                 if not args.skip_band_alignment:
-                    alignment_info = multispectral.compute_alignment_matrices(reconstruction.multi_camera, primary_band_name, tree.dataset_raw, s2p, p2s, max_concurrency=args.max_concurrency)
+                    alignment_info = multispectral.compute_band_alignment(reconstruction.multi_camera, primary_band_name, tree.dataset_raw, s2p, max_concurrency=args.max_concurrency)
                 else:
                     log.WARNING("Skipping band alignment")
                     alignment_info = {}
@@ -209,7 +208,7 @@ class ODMOpenSfMStage(types.ODM_Stage):
 
             undistort_pipeline.append(align_to_primary_band)
 
-        octx.convert_and_undistort(self.rerun(), undistort_callback, image_list_override)
+        octx.convert_and_undistort(outputs['undist_image_max_size'], self.rerun(), undistort_callback, image_list_override)
 
         self.update_progress(95)
 
@@ -218,7 +217,7 @@ class ODMOpenSfMStage(types.ODM_Stage):
 
             # Undistort primary band and write undistorted 
             # reconstruction.json, tracks.csv
-            octx.convert_and_undistort(self.rerun(), undistort_callback, runId='primary')
+            octx.convert_and_undistort(outputs['undist_image_max_size'], self.rerun(), undistort_callback, runId='primary')
 
         if not io.file_exists(tree.opensfm_reconstruction_nvm) or self.rerun():
             octx.run('export_visualsfm --points')
