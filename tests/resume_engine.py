@@ -20,11 +20,15 @@ import signal
 import struct
 import sys
 import traceback
+import zipfile
+from unittest import mock
 
 import piexif
 from PIL import Image
+from pyodm import Node
+from pyodm.types import TaskStatus
 
-from modules import config, gsd, multispectral, osfm, point_cloud, system, types
+from modules import config, gsd, multispectral, osfm, point_cloud, remote, system, types
 from modules.journal import write_atomic
 import stages.odm_app as odm_app
 
@@ -173,6 +177,82 @@ def textured_model_tiles():
             run(cmd, **kwargs)
 
     system.run = run_tiles
+
+
+def cluster(remote_reconstruction=(), remote_toolchain=()):
+    """
+    Stand in for the task API of a cluster node. A task of the node is a run of
+    the engine in a folder of its own, next to the project.
+    :param remote_reconstruction, remote_toolchain submodels that the node processes
+    """
+    plan = {remote.ReconstructionTask: remote_reconstruction, remote.ToolchainTask: remote_toolchain}
+
+    class NodeTask:
+        def __init__(self, folder, outputs):
+            self.uuid, self.folder, self.outputs = os.path.basename(folder), folder, outputs
+
+        def info(self):
+            return mock.Mock(status=TaskStatus.COMPLETED)
+
+        def wait_for_completion(self, **kwargs):
+            pass
+
+        def download_assets(self, target, **kwargs):
+            # The task API leaves out what the engine did not write
+            for output in self.outputs:
+                source = os.path.join(self.folder, output)
+                if os.path.isdir(source):
+                    shutil.copytree(source, os.path.join(target, output), dirs_exist_ok=True)
+                elif os.path.exists(source):
+                    os.makedirs(os.path.dirname(os.path.join(target, output)), exist_ok=True)
+                    shutil.copyfile(source, os.path.join(target, output))
+
+        def remove(self):
+            return True
+
+    class ClusterNode:
+        host, port = "node.example.com", 80
+        tasks = 0
+
+        def info(self):
+            return mock.Mock(engine="aidm", engine_version="1")
+
+        def create_task(self, files, options, outputs, **kwargs):
+            submodel = os.path.dirname(os.path.dirname(files[0]))
+            ClusterNode.tasks += 1
+            name = "task_%d" % ClusterNode.tasks
+            nodes = os.path.join(submodel, "..", "..", "..", "nodes")
+            folder = os.path.join(os.path.realpath(nodes), name)
+            os.makedirs(os.path.join(folder, "images"))
+            for path in files:
+                if path.endswith("seed.zip"):
+                    with zipfile.ZipFile(path) as seed:
+                        seed.extractall(folder)
+                else:
+                    shutil.copy(path, os.path.join(folder, "images"))
+            argv = []
+            for option, value in options.items():
+                argv += ["--" + option] + ([] if value is True else [str(value)])
+            system.run([RUN_PY] + argv + ["--project-path", os.path.dirname(folder), name])
+            return NodeTask(folder, outputs)
+
+    def run(executor, task_class):
+        # One submodel after the other, where the plan says
+        for path in executor.project_paths:
+            task = task_class(path, executor.node, executor.params)
+            errors = []
+            if os.path.basename(path) in plan[task_class]:
+                task.process_remote(lambda error=None, partial=False: errors.append(error))
+                executor.params["threads"].pop().join()
+            else:
+                task.process_local()
+            for error in filter(None, errors):
+                raise error
+
+    # It runs for every submodel of a cluster, and needs real cameras
+    osfm.OSFMContext.check_merge_partial_reconstructions = lambda octx: None
+    Node.from_url = staticmethod(lambda url: ClusterNode())
+    remote.LocalRemoteExecutor.run = run
 
 
 class Engine:
@@ -505,6 +585,17 @@ class Fakes:
                     os.unlink(unaligned)
                 super().write(folder, content)
 
+        ortho = "odm_orthophoto/odm_orthophoto.tif"
+        parts = ["odm_orthophoto/odm_orthophoto_feathered.tif", "odm_orthophoto/odm_orthophoto_cut.tif"]
+
+        class Orthophoto(make(odm_app.ODMOrthoPhotoStage, always(obj, laz), [ortho])):
+            def write(self, folder, content):
+                super().write(folder, content)
+                # What the merge of a split job is made from
+                if osfm.is_submodel(os.path.join(folder, "opensfm")):
+                    for path in parts:
+                        fakes.write(os.path.join(folder, path), content)
+
         real_post_process = odm_app.ODMPostProcess
 
         class PostProcess(make(real_post_process, always("odm_orthophoto/odm_orthophoto.tif"),
@@ -524,8 +615,7 @@ class Fakes:
                     fakes.worked("merge")
                     submodels = os.path.join(args.project_path, "submodels")
                     fakes.write(target, "merge " + digest(*[
-                        read(os.path.join(submodels, s, "odm_orthophoto", "odm_orthophoto.tif"))
-                        for s in sorted(os.listdir(submodels)) if s.startswith("submodel_")]))
+                        read(path) for paths in osfm.get_all_submodel_paths(submodels, *parts) for path in paths]))
                 self.next_stage = self.last_stage()
 
         return {
@@ -538,8 +628,7 @@ class Fakes:
             "ODMMvsTexStage": Texturing,
             "ODMGeoreferencingStage": Georeferencing,
             "ODMDEMStage": make(odm_app.ODMDEMStage, always(laz), ["odm_dem/dsm.tif"]),
-            "ODMOrthoPhotoStage": make(odm_app.ODMOrthoPhotoStage, always(obj, laz),
-                                       ["odm_orthophoto/odm_orthophoto.tif"]),
+            "ODMOrthoPhotoStage": Orthophoto,
             "ODMReport": make(odm_app.ODMReport, always("odm_orthophoto/odm_orthophoto.tif"),
                               ["odm_report/shots.geojson"]),
             "ODMPostProcess": PostProcess,

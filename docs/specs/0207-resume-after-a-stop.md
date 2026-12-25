@@ -37,6 +37,8 @@ deletes it.
 - **Rolling shutter.** The correction rewrites the features in place. The
   steps are forgotten before it starts, so a stop there computes the features
   again.
+  Each submodel of a split job on one machine corrects a copy of its own, so a
+  stop there starts only that submodel over.
 - **Disk space.** `--optimize-disk-space` deletes the inputs of a stage. This
   now happens after the stage is recorded as finished, because the stage
   cannot run again without them.
