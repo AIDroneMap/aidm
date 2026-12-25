@@ -25,7 +25,8 @@ def extract_raw_thermal_image_data(image_path):
                         imageBytes = base64.b64decode(j["RawThermalImage"][len("base64:"):])
 
                         with MemoryFile(imageBytes) as memfile:
-                            with memfile.open() as dataset:
+                            # The formats that cameras store the raw image in
+                            with memfile.open(driver=["GTiff", "PNG", "JPEG"]) as dataset:
                                 img = dataset.read()
                                 bands, h, w = img.shape
 
