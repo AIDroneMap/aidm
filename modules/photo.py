@@ -650,8 +650,9 @@ class ODM_Photo:
             if self.gps_z_stddev is not None:
                 self.gps_z_stddev *= 2.0
 
-            has_dji_angles = autel_tags or self.camera_make.lower() in ['dji', 'hasselblad']
-            if has_dji_angles:
+            if self.camera_make.lower() in ['dji', 'hasselblad']:
+                self.read_gimbal_angles(merged_xtags)
+            elif autel_tags:
                 self.read_gimbal_angles(merged_xtags)
             elif not self.has_ypr():
                 self.read_skydio_angles(merged_xtags)
@@ -660,7 +661,7 @@ class ODM_Photo:
             # Normalize to the conventions of the camera angles in __init__
             if self.has_ypr():
                 # DJI, Autel, Skydio and Parrot pitch: -90 --> nadir camera, 0 --> camera looks at the horizon
-                if self.gimbal_angles or has_dji_angles:
+                if self.gimbal_angles or autel_tags or self.camera_make.lower() in ['dji', 'hasselblad']:
                     self.pitch = 90 + self.pitch
 
                 # senseFly roll: 10 --> left side of the camera 10 degrees down
