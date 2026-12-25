@@ -180,6 +180,28 @@ class ODM_Reconstruction(object):
 
         return True 
 
+    def has_mostly_geotagged_photos(self):
+        """True when at most one photo in ten has no position"""
+        missing = sum(not photo.has_geo() for photo in self.photos)
+        return missing * 10 <= len(self.photos)
+
+    def leave_out_photos_without_position(self, primary_band):
+        """
+        Remove the photos without a position. In a multi-camera setup the
+        whole capture goes, since every band needs its primary band.
+        :return number of photos removed
+        """
+        left_out = {p.filename for p in self.photos if not p.has_geo()}
+        if left_out and self.multi_camera:
+            s2p, _ = multispectral.compute_band_maps(self.multi_camera, primary_band)
+            captures = {s2p[filename].filename for filename in left_out}
+            left_out = {filename for filename, primary in s2p.items() if primary.filename in captures}
+            for band in self.multi_camera:
+                band['photos'] = [p for p in band['photos'] if p.filename not in left_out]
+
+        self.photos = [p for p in self.photos if p.filename not in left_out]
+        return len(left_out)
+
     def georeference_with_gcp(self, gcp_file, output_coords_file, output_gcp_file, output_model_txt_geo, rerun=False):
         if not io.file_exists(output_coords_file) or not io.file_exists(output_gcp_file) or rerun:
             gcp = GCPFile(gcp_file)

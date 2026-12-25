@@ -62,7 +62,7 @@ class ODMeshingStage(types.ODM_Stage):
                     available_cores=args.max_concurrency,
                     method='poisson' if args.fast_orthophoto else 'gridded',
                     smooth_dsm=True,
-                    max_tiles=None if reconstruction.has_geotagged_photos() else math.ceil(len(reconstruction.photos) / 2))
+                    max_tiles=None if reconstruction.has_mostly_geotagged_photos() else math.ceil(len(reconstruction.photos) / 2))
           else:
               log.WARNING('Found a valid 2.5D mesh file in: %s' %
                               tree.odm_25dmesh)

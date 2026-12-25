@@ -237,6 +237,10 @@ class OSFMContext:
 
                     fout.write('%s\n' % os.path.join(images_path, photo.filename))
             
+            # Without a position OpenSfM reads no altitude, and with "auto" it
+            # would then not align the reconstruction at all
+            has_alt = has_alt and has_gps
+
             # check 0 altitude images percentage when has_alt is True
             if has_alt and num_zero_alt / len(photos) > 0.05:
                 log.WARNING("More than 5% of images have zero altitude, this might be an indicator that the images have no altitude information")
@@ -451,6 +455,13 @@ class OSFMContext:
             self.journal.keep_steps(lambda s: s not in ("features", "matches"))
             remove(self.path("features"))
             remove(self.path("matches"))
+
+    def is_set_up_without_split(self):
+        """Did an earlier run set up this project for a job that is not split?"""
+        if not io.file_exists(self.get_config_file_path()):
+            return False
+        with open(self.get_config_file_path()) as f:
+            return "submodels_relpath" not in yaml.safe_load(f)
 
     def get_config_file_path(self):
         return os.path.join(self.opensfm_project_path, 'config.yaml')
