@@ -66,6 +66,14 @@ def normalize_xmp_tags(xtags):
             normalized[name] = value
     return normalized
 
+def rename_autel_tags(xtags):
+    """
+    Return a copy of one XMP block dict with drone-dji in place of the prefix drone.
+
+    Early firmware of the Autel XT705 writes the DJI tags under that prefix.
+    """
+    return {re.sub('^drone:', 'drone-dji:', name): value for name, value in xtags.items()}
+
 # The signature box that opens a JPEG XL container (ISO/IEC 18181-2)
 JXL_SIGNATURE = b'\x00\x00\x00\x0cJXL \r\n\x87\n'
 
@@ -261,9 +269,10 @@ class ODM_Photo:
         self.yaw = None
         self.pitch = None
         self.roll = None
-        # True when the angles are those of a gimbal, as DJI, Skydio and Parrot
-        # drones write them. The roll then turns the camera around its viewing axis,
-        # clockwise seen from behind it, and leaves the viewing direction as it is
+        # True when the angles are those of a gimbal, as DJI, Autel, Skydio and
+        # Parrot drones write them. The roll then turns the camera around its
+        # viewing axis, clockwise seen from behind it, and leaves the viewing
+        # direction as it is
         self.gimbal_angles = False
         # OPK angles, computed from the camera angles and the position
         self.omega = None
@@ -445,10 +454,13 @@ class ODM_Photo:
             # Extract XMP tags
             f.seek(0)
             xmp = self.get_xmp(f)
+            autel_tags = False
 
             for raw_xtags in xmp:
                 try:
                     xtags = normalize_xmp_tags(raw_xtags)
+                    autel_tags = autel_tags or 'drone:GimbalPitchDegree' in xtags
+                    xtags = rename_autel_tags(xtags)
                     for key, value in xtags.items():
                         if key not in merged_xtags or value is not None:
                             merged_xtags[key] = value
@@ -638,7 +650,8 @@ class ODM_Photo:
             if self.gps_z_stddev is not None:
                 self.gps_z_stddev *= 2.0
 
-            if self.camera_make.lower() in ['dji', 'hasselblad']:
+            has_dji_angles = autel_tags or self.camera_make.lower() in ['dji', 'hasselblad']
+            if has_dji_angles:
                 self.read_gimbal_angles(merged_xtags)
             elif not self.has_ypr():
                 self.read_skydio_angles(merged_xtags)
@@ -646,8 +659,8 @@ class ODM_Photo:
 
             # Normalize to the conventions of the camera angles in __init__
             if self.has_ypr():
-                # DJI, Skydio and Parrot pitch: -90 --> nadir camera, 0 --> camera looks at the horizon
-                if self.gimbal_angles or self.camera_make.lower() in ['dji', 'hasselblad']:
+                # DJI, Autel, Skydio and Parrot pitch: -90 --> nadir camera, 0 --> camera looks at the horizon
+                if self.gimbal_angles or has_dji_angles:
                     self.pitch = 90 + self.pitch
 
                 # senseFly roll: 10 --> left side of the camera 10 degrees down
