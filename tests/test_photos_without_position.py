@@ -1,7 +1,8 @@
 """
-What a job does with photos that have no position: those of a camera without
-a GPS fix, which often writes latitude 0, longitude 0, and those without any
-GPS tag. The photos are small images with invented metadata.
+What a job does with photos that have no position, or a position without a
+height: those of a camera without a GPS fix, which often writes latitude 0,
+longitude 0, and those without any GPS tag. The photos are small images with
+invented metadata.
 """
 import contextlib
 import datetime
@@ -57,12 +58,14 @@ class PhotosTestCase(unittest.TestCase):
         A photo with DJI tags that looks straight down
         :param place latitude and longitude, None for a photo without GPS tags
         :param step number of steps of 11 m to the north of the place
+        :param tags more XMP tags, None to leave one out
         """
         xmp = {"drone-dji:GimbalYawDegree": 90, "drone-dji:GimbalPitchDegree": -90, "drone-dji:GimbalRollDegree": 0}
         if place is not None:
             xmp.update({"drone-dji:Latitude": place[0] + step * 0.0001, "drone-dji:Longitude": place[1],
                         "drone-dji:AbsoluteAltitude": 160})
         xmp.update({k.replace("_", ":", 1): v for k, v in tags.items()})
+        xmp = {k: v for k, v in xmp.items() if v is not None}
         return load_photo(self.images, name, build_xmp_packet((xmp, {})), make_exif("DJI", "Example"))
 
     def args(self, *options):
@@ -192,41 +195,6 @@ class TestAltitudeConfig(PhotosTestCase):
                 self.assertIs(cfg.get("use_altitude_tag"), True)
                 self.assertEqual(cfg["align_method"], "auto")
 
-    def test_zero_altitude_share_uses_only_positioned_photos(self):
-        # 1 of 10 positioned photos has altitude 0 (10%), diluted to 1 of 25 overall (4%)
-        self.photo("b0.jpg", ITALY, **{"drone-dji_AbsoluteAltitude": 0})
-        for i in range(1, 10):
-            self.photo("b%d.jpg" % i, ITALY, step=i)
-        for i in range(15):
-            self.photo("u%d.jpg" % i, None, **{"drone-dji_AbsoluteAltitude": 160})
-        cfg = self.opensfm_config()
-        self.assertNotIn("use_altitude_tag", cfg)
-        self.assertEqual(cfg["align_method"], "orientation_prior")
-
-        # 1 of 20 positioned photos has altitude 0 (5%), pushed to 3 of 22 overall (13.6%)
-        self.new_project()
-        self.photo("b0.jpg", ITALY, **{"drone-dji_AbsoluteAltitude": 0})
-        for i in range(1, 20):
-            self.photo("b%d.jpg" % i, ITALY, step=i)
-        for i in range(2):
-            self.photo("u%d.jpg" % i, None, **{"drone-dji_AbsoluteAltitude": 0})
-        cfg = self.opensfm_config()
-        self.assertIs(cfg.get("use_altitude_tag"), True)
-        self.assertEqual(cfg["align_method"], "auto")
-
-    def test_positioned_photo_without_altitude_disables_altitude_alignment(self):
-        for i in range(8):
-            self.photo("b%d.jpg" % i, ITALY, step=i)
-        xmp = {"drone-dji:GimbalYawDegree": 90, "drone-dji:GimbalPitchDegree": -90,
-               "drone-dji:GimbalRollDegree": 0, "drone-dji:Latitude": ITALY[0],
-               "drone-dji:Longitude": ITALY[1]}
-        photo = load_photo(self.images, "no_alt.jpg", build_xmp_packet((xmp, {})), make_exif("DJI", "Example"))
-        self.assertTrue(photo.has_geo())
-        self.assertIsNone(photo.altitude)
-        cfg = self.opensfm_config()
-        self.assertNotIn("use_altitude_tag", cfg)
-        self.assertEqual(cfg["align_method"], "orientation_prior")
-
     def test_all_positioned_photos_with_altitude_keep_altitude_alignment(self):
         for i in range(8):
             self.photo("b%d.jpg" % i, ITALY, step=i)
@@ -243,6 +211,94 @@ class TestAltitudeConfig(PhotosTestCase):
                 cfg = self.opensfm_config()
                 self.assertNotIn("use_altitude_tag", cfg)
                 self.assertEqual(cfg["align_method"], "orientation_prior")
+
+
+class TestPhotosWithoutHeight(PhotosTestCase):
+    # What a camera without a height writes: no tag, or 0
+    NO_HEIGHT = (None, 0)
+    WIDE = 1000.0
+
+    def survey(self, count, heights):
+        """Photos in a row from south to north, at a height of 100 m plus their number where heights names no other"""
+        self.new_project()
+        for i in range(count):
+            self.photo("%02d.jpg" % i, ITALY, step=i, **{"drone-dji_AbsoluteAltitude": heights.get(i, 100 + i)})
+
+    def heights(self, *options):
+        """
+        Write the OpenSfM project
+        :return the height and the vertical accuracy that OpenSfM gets for each photo, by file name
+        """
+        self.reconstruction, octx = self.set_up_opensfm("--gps-accuracy", "3", *options)
+        cfg = yaml.safe_load(self.read("opensfm", "config.yaml"))
+        self.assertEqual(cfg["align_method"], "auto")
+        self.assertIs(cfg["use_altitude_tag"], True)
+        gps = {p.filename: DataSet(octx.opensfm_project_path).load_exif(p.filename)["gps"] for p in self.reconstruction.photos}
+        for values in gps.values():
+            self.assertEqual((values["latitude_std"], values["longitude_std"]), (3, 3))
+        return {name: (values["altitude"], values["altitude_std"]) for name, values in gps.items()}
+
+    def test_photo_takes_the_height_of_the_nearest(self):
+        # The last case has more than 5 percent of its photos without a height
+        for missing, nearest in (({0}, {0: 101}), ({9}, {9: 108}), ({0, 1, 2, 9}, {0: 103, 1: 103, 2: 103, 9: 108})):
+            for no_height in self.NO_HEIGHT:
+                with self.subTest(missing=missing, no_height=no_height):
+                    self.survey(10, {i: no_height for i in missing})
+                    expected = {"%02d.jpg" % i: (nearest[i], self.WIDE) if i in missing else (100 + i, 3) for i in range(10)}
+                    self.assertEqual(self.heights(), expected)
+                    # The photo itself does not claim the height
+                    database = {p["filename"]: p["altitude"] for p in json.loads(self.read("images.json"))}
+                    self.assertEqual({database["%02d.jpg" % i] for i in missing}, {no_height})
+
+    def test_nearest_is_measured_in_metres(self):
+        # At 60 degrees north, 0.00015 degrees to the east are 8 m and 0.0001 to the north 11 m
+        self.photo("a.jpg", (60.0, 9.0), **{"drone-dji_AbsoluteAltitude": None})
+        self.photo("east.jpg", (60.0, 9.00015), **{"drone-dji_AbsoluteAltitude": 120})
+        self.photo("north.jpg", (60.0001, 9.0), **{"drone-dji_AbsoluteAltitude": 130})
+        self.assertEqual(self.heights()["a.jpg"], (120, self.WIDE))
+
+    def test_height_of_a_photo_without_a_position_is_not_taken(self):
+        self.survey(4, {0: None})
+        self.photo("untagged.jpg", None, **{"drone-dji_AbsoluteAltitude": 500})
+        _, octx = self.set_up_opensfm()
+        data = DataSet(octx.opensfm_project_path)
+        self.assertEqual(data.load_exif("00.jpg")["gps"]["altitude"], 101)
+        self.assertEqual(data.load_exif("untagged.jpg")["gps"], {})
+
+    def test_job_without_any_height_starts_at_zero(self):
+        for no_height in self.NO_HEIGHT:
+            with self.subTest(no_height=no_height):
+                self.survey(8, {i: no_height for i in range(8)})
+                self.assertEqual(set(self.heights().values()), {(0, 3)})
+
+    def test_height_offset_is_no_height(self):
+        for no_height in self.NO_HEIGHT:
+            with self.subTest(no_height=no_height):
+                self.survey(4, {0: no_height})
+                self.assertEqual(self.heights("--gps-z-offset", "-40"), {
+                    "00.jpg": (61, self.WIDE), "01.jpg": (61, 3), "02.jpg": (62, 3), "03.jpg": (63, 3)})
+                self.survey(4, {i: no_height for i in range(4)})
+                self.assertEqual(set(self.heights("--gps-z-offset", "-40").values()), {(-40, 3)})
+
+    def test_every_band_counts(self):
+        # Only the second band of the first capture has a height
+        for capture in range(6):
+            for band, height in (("Green", None if capture == 0 else 100 + capture), ("Red", 100 + capture)):
+                self.photo("%02d_%s.jpg" % (capture, band), ITALY, step=capture,
+                           **{"Camera_BandName": band, "drone-dji_CaptureUUID": "capture-%d" % capture,
+                              "drone-dji_AbsoluteAltitude": height})
+        heights = self.heights()
+        self.assertEqual(len(self.reconstruction.multi_camera), 2)
+        self.assertEqual(heights.pop("00_Green.jpg"), (100, self.WIDE))
+        self.assertEqual(heights, {"%02d_%s.jpg" % (c, b): (100 + c, 3)
+                                   for c in range(6) for b in ("Green", "Red") if (c, b) != (0, "Green")})
+
+    def test_metadata_does_not_change_when_every_photo_has_a_height(self):
+        self.survey(8, {})
+        reconstruction, octx = self.set_up_opensfm()
+        for photo in reconstruction.photos:
+            self.assertEqual(self.read("opensfm", "exif", photo.filename + ".exif"),
+                             json.dumps(photo.to_opensfm_exif(False, 0, 10.0), indent=4))
 
 
 class TestLeftOutOfASplit(PhotosTestCase):

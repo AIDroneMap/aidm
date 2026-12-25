@@ -7,6 +7,7 @@ import yaml
 import numpy as np
 import pyproj
 from pyproj import CRS, Transformer
+from scipy import spatial
 from modules import io
 from modules import log
 from modules import system
@@ -41,6 +42,30 @@ AFTER_RECONSTRUCTION = {
     "undistorted",
     "updated_config.txt",
 }
+
+# In metres. So wide that a borrowed altitude holds no camera in place
+BORROWED_ALTITUDE_STD = 1000.0
+
+def borrow_altitudes(photos):
+    """
+    Find an altitude for the photos that have a position but no altitude
+    :param photos all photos of the job
+    :return the altitude of the nearest photo that has one, by file name.
+        Empty when no photo has one.
+    """
+    positioned = [p for p in photos if p.has_geo()]
+    known = [p for p in positioned if p.has_altitude()]
+    unknown = [p for p in positioned if not p.has_altitude()]
+    if not known or not unknown:
+        return {}
+
+    def on_unit_sphere(photos):
+        # Distances in degrees would be wrong, a degree of longitude is shorter
+        lat, lon = np.radians([(p.latitude, p.longitude) for p in photos]).T
+        return np.column_stack([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)])
+
+    _, nearest = spatial.cKDTree(on_unit_sphere(known)).query(on_unit_sphere(unknown))
+    return {p.filename: known[i].altitude for p, i in zip(unknown, nearest)}
 
 class OSFMContext:
     def __init__(self, opensfm_project_path, journal=None):
@@ -223,31 +248,11 @@ class OSFMContext:
                 photos = reconstruction.photos
 
             # create file list
-            # Only photos with a position carry an altitude that OpenSfM reads
-            num_gps = 0
-            num_zero_alt = 0
-            has_alt = True
             with open(list_path, 'w') as fout:
                 for photo in photos:
-                    if photo.latitude is not None and photo.longitude is not None:
-                        num_gps += 1
-                        if photo.altitude is None:
-                            has_alt = False
-                        elif photo.altitude == 0:
-                            num_zero_alt += 1
-
                     fout.write('%s\n' % os.path.join(images_path, photo.filename))
 
-            has_gps = num_gps > 0
-
-            # Without a position OpenSfM reads no altitude, and with "auto" it
-            # would then not align the reconstruction at all
-            has_alt = has_alt and has_gps
-
-            # check 0 altitude images percentage when has_alt is True
-            if has_alt and num_zero_alt / num_gps > 0.05:
-                log.WARNING("More than 5% of images with a position have zero altitude, this might be an indicator that the images have no altitude information")
-                has_alt = False
+            has_gps = any(photo.has_geo() for photo in photos)
 
             # check for image_groups.txt (split-merge)
             image_groups_file = os.path.join(args.project_path, "image_groups.txt")
@@ -399,12 +404,17 @@ class OSFMContext:
             config.append("matcher_type: %s" % osfm_matchers[matcher_type])
             config.append("feature_type: %s" % feature_type)
 
-            if has_alt:
-                log.INFO("Altitude data detected, enabling it for GPS alignment")
-                config.append("use_altitude_tag: yes")
-
             gcp_path = reconstruction.gcp.gcp_path
-            if has_alt or gcp_path:
+            if has_gps:
+                config.append("use_altitude_tag: yes")
+                if not gcp_path and not any(p.has_geo() and p.has_altitude() for p in reconstruction.photos):
+                    log.WARNING("No photo with a position has a height, so all cameras start at height 0. "
+                                "The heights of the results are relative to the cameras")
+
+            # "auto" fits the cameras to their positions in space, which tells
+            # up from down. "orientation_prior" can turn the model upside down.
+            # Without any position "auto" would not align the reconstruction.
+            if has_gps or gcp_path:
                 config.append("align_method: auto")
             else:
                 config.append("align_method: orientation_prior")
@@ -496,8 +506,18 @@ class OSFMContext:
         camera_models = {}
         data = DataSet(self.opensfm_project_path)
 
+        borrowed_altitudes = borrow_altitudes(photos)
+        if borrowed_altitudes:
+            names = sorted(borrowed_altitudes)
+            log.WARNING("%s of %s photos have a position but no height: %s%s. Each starts at the height of the nearest "
+                        "photo that has one, and the reconstruction finds its own. A geo.txt file can give the heights." %
+                        (len(names), len(photos), ", ".join(names[:5]), ", ..." if len(names) > 5 else ""))
+
         for p in photos:
             d = p.to_opensfm_exif(rolling_shutter, rolling_shutter_readout, gps_accuracy, horizon_angles)
+            if p.filename in borrowed_altitudes:
+                d['gps']['altitude'] = borrowed_altitudes[p.filename]
+                d['gps']['altitude_std'] = BORROWED_ALTITUDE_STD
             with open(os.path.join(metadata_dir, "%s.exif" % p.filename), 'w') as f:
                 f.write(json.dumps(d, indent=4))
 
