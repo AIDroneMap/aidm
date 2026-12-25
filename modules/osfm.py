@@ -585,6 +585,22 @@ class OSFMContext:
     def path(self, *paths):
         return os.path.join(self.opensfm_project_path, *paths)
 
+    def take_own_features(self, job):
+        """
+        Give this submodel its own copy of the features and the matches of its
+        images. The rolling shutter correction writes into both, and the
+        submodels of a split on one machine share those of the job.
+        :param job OSFMContext of the whole job
+        """
+        with open(self.path("image_list.txt")) as f:
+            images = tuple(os.path.basename(line.strip()) for line in f if line.strip())
+        for folder in ["features", "matches"]:
+            remove(self.path(folder))
+            os.mkdir(self.path(folder))
+            for name in os.listdir(job.path(folder)):
+                if name.startswith(images):
+                    shutil.copyfile(job.path(folder, name), self.path(folder, name))
+
     def discard_reconstruction(self, with_features=False):
         """
         Delete what a stopped reconstruction of this submodel left behind

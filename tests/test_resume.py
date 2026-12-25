@@ -571,6 +571,56 @@ class TestResume(EngineTest):
         self.assertSameTree(project, self.tree(reference))
 
 
+    def corrections(self, engine):
+        return [w for w in engine.work if w.startswith("correct_rolling_shutter")]
+
+    def test_each_submodel_corrects_features_of_its_own(self):
+        project = self.project()
+        engine = self.Engine(project, fail_at="correct_rolling_shutter:submodel_0001")
+        options = ["--split", "3", "--rolling-shutter"]
+        self.assertNotEqual(engine.start(*options), 0)
+        engine.fail_at = None
+        # The features of the job are as they were, so only this submodel starts over
+        self.start(engine, *options)
+        self.assertNotIn("detect_features", engine.work)
+        self.assertEqual(self.corrections(engine), ["correct_rolling_shutter:submodel_0001"])
+
+        def corrected(*folder):
+            folder = os.path.join(project, *folder, "opensfm", "features")
+            return {f: self.read(os.path.join(folder, f)).count("corrected") for f in os.listdir(folder)}
+
+        images = ["img_%d.jpg.features" % i for i in range(4)]
+        self.assertEqual(corrected(), dict.fromkeys(images, 0))
+        self.assertEqual(corrected("submodels", "submodel_0000"), dict.fromkeys(images[:3], 1))
+        self.assertEqual(corrected("submodels", "submodel_0001"), dict.fromkeys(images[1:], 1))
+
+    def split_with_a_cluster(self, *options, **remote):
+        """
+        Run a split job whose submodels are processed here or on a cluster node
+        :return the engine and the merged orthophoto
+        """
+        from resume_engine import cluster
+        project = self.project()
+        engine = self.Engine(project, before_start=lambda: cluster(**remote))
+        self.start(engine, "--split", "3", "--sm-cluster", "http://node.example.com", *options)
+        return engine, self.read(os.path.join(project, "odm_orthophoto", "odm_orthophoto.tif"))
+
+    def test_each_submodel_of_a_cluster_is_corrected_once(self):
+        both = ["submodel_0000", "submodel_0001"]
+        _, expected = self.split_with_a_cluster("--rolling-shutter")
+        for remote in [{"remote_reconstruction": both}, {"remote_toolchain": both},
+                       {"remote_reconstruction": both, "remote_toolchain": both}]:
+            with self.subTest(**remote):
+                engine, result = self.split_with_a_cluster("--rolling-shutter", **remote)
+                self.assertEqual(len(self.corrections(engine)), 2, engine.work)
+                self.assertEqual(result, expected)
+
+    def test_disk_space_option_keeps_a_submodel_on_another_machine_in_the_merge(self):
+        _, expected = self.split_with_a_cluster()
+        _, result = self.split_with_a_cluster("--optimize-disk-space", remote_toolchain=["submodel_0001"])
+        self.assertEqual(result, expected)
+
+
 @unittest.skipIf(sys.platform == "win32", "needs os.fork")
 class TestChangedImages(EngineTest):
     """The images of a project change between two starts"""
