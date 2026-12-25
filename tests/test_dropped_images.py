@@ -1,5 +1,6 @@
 import contextlib
 import io
+import json
 import os
 import re
 import shutil
@@ -136,6 +137,31 @@ class TestDroppedImages(unittest.TestCase):
         self.assertEqual(sorted(p.filename for p in photos), ["big_endian.tif", "good.tif"])
         self.assertIn("photo.tif will not be used: its name ends in .tif, but the file is not a TIFF", warnings)
         self.assertIn("photo.TIFF will not be used: its name ends in .TIFF, but the file is not a TIFF", warnings)
+
+    def test_other_format_named_tif_in_images_database_is_left_out(self):
+        write_tiff(os.path.join(self.images_dir, "good.tif"), bands=3)
+        write_jpeg(os.path.join(self.images_dir, "good.jpg"))
+        photos, _ = self.run_stage()
+        self.assertEqual(sorted(p.filename for p in photos), ["good.jpg", "good.tif"])
+
+        Image.new("RGB", (64, 48)).save(os.path.join(self.images_dir, "photo.tif"), format="PNG")
+        with open(os.path.join(self.images_dir, "ppm.TIFF"), "wb") as f:
+            f.write(b"P6\n2 2\n255\n" + b"\x00" * 12)
+
+        database = os.path.join(self.project, "images.json")
+        with open(database, "r") as f:
+            entries = json.load(f)
+        template = next(entry for entry in entries if entry["filename"] == "good.tif")
+        for name in ("photo.tif", "ppm.TIFF"):
+            entries.append(dict(template, filename=name))
+        with open(database, "w") as f:
+            json.dump(entries, f)
+
+        photos, warnings = self.run_stage()
+
+        self.assertEqual(sorted(p.filename for p in photos), ["good.jpg", "good.tif"])
+        self.assertIn("photo.tif will not be used: its name ends in .tif, but the file is not a TIFF", warnings)
+        self.assertIn("ppm.TIFF will not be used: its name ends in .TIFF, but the file is not a TIFF", warnings)
 
     def test_band_count_is_read_from_tiff_only(self):
         png = os.path.join(self.images_dir, "photo.tif")

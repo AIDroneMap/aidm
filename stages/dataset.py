@@ -2,6 +2,7 @@ import os
 import json
 
 from modules import context
+from modules import get_image_size
 from modules import image_files
 from modules import io
 from modules import types
@@ -25,7 +26,7 @@ def save_images_database(photos, database_file):
     
     log.INFO("Wrote images database: %s" % database_file)
 
-def load_images_database(database_file):
+def load_images_database(database_file, images_dir=None):
     # Empty is used to create types.ODM_Photo class
     # instances without calling __init__
     class Empty:
@@ -44,6 +45,15 @@ def load_images_database(database_file):
             p.__class__ = types.ODM_Photo
             if isinstance(getattr(p, 'band_name', None), str):
                 p.band_name = sanitize_band_name(p.band_name)
+            # Later stages read .tif/.tiff photos with GDAL, even when images.json already exists
+            if images_dir is not None and isinstance(getattr(p, 'filename', None), str):
+                photo_path = os.path.join(images_dir, p.filename)
+                if os.path.isfile(photo_path):
+                    try:
+                        get_image_size.check_tiff(photo_path)
+                    except get_image_size.NotATiffError as e:
+                        log.WARNING("%s will not be used: %s" % (os.path.basename(p.filename), str(e)))
+                        continue
             result.append(p)
 
     return result
@@ -352,7 +362,7 @@ class ODMLoadDatasetStage(types.ODM_Stage):
                 raise system.ExitException('Not enough supported images in %s' % images_dir)
         else:
             # We have an images database, just load it
-            photos = load_images_database(images_database_file)
+            photos = load_images_database(images_database_file, images_dir)
 
             # A project of an older version: remember its images from now on
             if record is None and source_files:
