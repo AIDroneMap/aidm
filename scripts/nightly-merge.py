@@ -2,7 +2,8 @@
 #
 # The merge step of the nightly (.github/workflows/release.yml, job
 # nightly-merge). Merges the open pull requests on master that change build
-# inputs and are ready, oldest first, then prints the master commit to build.
+# inputs and are ready, oldest first, closes their linked issues, then prints
+# the master commit to build.
 #
 # A pull request is merged only when all of these hold, all read from one
 # snapshot of the pull request:
@@ -106,6 +107,43 @@ def run_link():
     return "%s/%s/actions/runs/%s" % tuple(parts) if all(parts) else "the nightly run"
 
 
+def linked_issues(snapshot, repo):
+    """Return the sorted numbers of issues in repo that the pull request closes."""
+    target = (repo or "").lower()
+    numbers = set()
+    for ref in snapshot.get("closingIssuesReferences") or []:
+        repository = ref.get("repository") or {}
+        owner = (repository.get("owner") or {}).get("login")
+        name = repository.get("name")
+        if target and owner and name and ("%s/%s" % (owner, name)).lower() != target:
+            continue
+        number = ref.get("number")
+        if isinstance(number, int) and not isinstance(number, bool):
+            numbers.add(number)
+    return sorted(numbers)
+
+
+def close_linked_issues(pr_number, issues):
+    """Close each open issue in issues after pr_number merged. Never raises."""
+    for issue in issues:
+        try:
+            state = (gh_json("issue", "view", str(issue), "--json", "state") or {}).get("state")
+        except (subprocess.CalledProcessError, ValueError) as e:
+            detail = (getattr(e, "stderr", "") or str(e)).strip()
+            print("::warning::#%d could not read linked issue #%d: %s" % (pr_number, issue, detail))
+            continue
+        if state == "CLOSED":
+            print("#%d linked issue #%d already closed" % (pr_number, issue))
+            continue
+        comment = "Closed by #%d, merged by the nightly (%s)." % (pr_number, run_link())
+        try:
+            gh("issue", "close", str(issue), "--comment", comment)
+        except subprocess.CalledProcessError as e:
+            print("::warning::#%d could not close linked issue #%d: %s" % (pr_number, issue, (e.stderr or "").strip()))
+            continue
+        print("#%d closed linked issue #%d" % (pr_number, issue))
+
+
 def merge_ready():
     """Merge the ready pull requests and return their numbers."""
     merged = []
@@ -113,13 +151,14 @@ def merge_ready():
         print("::warning::An open nightly-failed issue stops merging. Building master as it is.")
         return merged
 
+    repo = os.environ.get("GH_REPO", "")
     prs = gh_json("pr", "list", "--base", "master", "--state", "open",
                   "--json", "number,isDraft", "--limit", "100") or []
     for number in sorted(p["number"] for p in prs if not p.get("isDraft")):
-        # One snapshot: the files, the head commit, the review and the checks
-        # all describe the same commit.
+        # One snapshot: the files, the head commit, the review, the checks and
+        # the linked issues all describe the same commit.
         snapshot = gh_json("pr", "view", str(number),
-                           "--json", "headRefOid,reviewDecision,statusCheckRollup,files")
+                           "--json", "headRefOid,reviewDecision,statusCheckRollup,files,closingIssuesReferences")
         files = [f["path"] for f in snapshot.get("files") or []]
         head = snapshot["headRefOid"]
         if len(files) >= MAX_FILES:
@@ -147,6 +186,7 @@ def merge_ready():
             continue
         print("#%d merged at %s" % (number, head))
         merged.append(number)
+        close_linked_issues(number, linked_issues(snapshot, repo))
     return merged
 
 
