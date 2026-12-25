@@ -144,6 +144,25 @@ def masks_and_frames():
     dataset.extract_subtitles = lambda *args, **kwargs: None
 
 
+TILESET = {"root": {"transform": [float(i == j) for i in range(4) for j in range(4)]}}
+
+
+def textured_model_tiles():
+    """Make the tileset of the model as Obj2Tiles does, and no point cloud tiles"""
+    run = system.run
+
+    def run_tiles(cmd, **kwargs):
+        if isinstance(cmd, str) and cmd.startswith("Obj2Tiles "):
+            output = shlex.split(cmd)[2]
+            os.mkdir(output)
+            with open(os.path.join(output, "tileset.json"), "w") as f:
+                json.dump(TILESET, f)
+        elif not (isinstance(cmd, str) and cmd.startswith("entwine ")):
+            run(cmd, **kwargs)
+
+    system.run = run_tiles
+
+
 class Engine:
     """Starts run.py on one project"""
 
