@@ -15,6 +15,8 @@ Licensing for portions of ODX are as follows:
 * PROJ.4 - MIT - http://trac.osgeo.org/proj/wiki/WikiStart#License
 * Flann - BSD2 - http://opensource.org/licenses/bsd-license.php
 * Eigen - MPL2 - http://www.mozilla.org/MPL/2.0
+* Obj2Tiles: AGPLv3, https://github.com/OpenDroneMap/Obj2Tiles/blob/master/LICENSE.md
+* LibTiff.Net, a part of Obj2Tiles: BSD, `libtiff.net_copyright.txt` in this folder
 * Qhull - http://www.qhull.org/COPYING.txt
 * libext - https://github.com/WebODM/ODX/blob/gh-pages/licenses/libext_copyright.txt
 * libx11 - https://github.com/WebODM/ODX/blob/gh-pages/licenses/libx11_copyright.txt

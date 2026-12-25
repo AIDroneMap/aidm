@@ -369,6 +369,16 @@ class TestResume(EngineTest):
                 self.start(engine, "--copy-to", project + "-copies")
                 self.assertCopied(project + "-copies", project)
 
+    def test_kill_while_the_3d_tiles_are_made(self):
+        from resume_engine import TILESET, textured_model_tiles
+        reference = self.project()
+        self.start(self.Engine(reference, before_start=textured_model_tiles), "--3d-tiles")
+        turned = json.loads(self.read(os.path.join(reference, "3d_tiles", "model", "tileset.json")))
+        self.assertNotEqual(turned, TILESET)
+
+        # Every start has to end with the turned model
+        self.kill_everywhere("--3d-tiles", before_start=textured_model_tiles)
+
     def test_other_options_after_a_failure(self):
         project = self.project()
         engine = self.Engine(project, fail_at="odm_orthophoto")
