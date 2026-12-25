@@ -1,3 +1,4 @@
+import tempfile
 import time
 import unittest
 import os
@@ -52,6 +53,27 @@ class TestGcp(unittest.TestCase):
         copy = GCPFile(gcp.make_filtered_copy('tests/assets/output/filtered_copy.txt', 'tests/assets/images', min_images=1))
         self.assertTrue(copy.exists())
         self.assertEqual(copy.entries_count(), 1)
+
+    def test_filtered_copy_with_brackets_in_folder_name(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        bracket_images = os.path.join(tmp.name, "Vigna [2]", "images")
+        neighbour_images = os.path.join(tmp.name, "Vigna 2", "images")
+        os.makedirs(bracket_images)
+        os.makedirs(neighbour_images)
+        open(os.path.join(bracket_images, "DJI_0002.JPG"), "w").close()
+        open(os.path.join(neighbour_images, "DJI_0003.JPG"), "w").close()
+
+        gcp_path = os.path.join(tmp.name, "gcp_list.txt")
+        with open(gcp_path, "w") as f:
+            f.write("+proj=longlat +ellps=WGS84 +datum=WGS84 +no_defs\n")
+            f.write("-85.61322729531112 44.701151842605441 150.5 1331 350 DJI_0002.JPG\n")
+            f.write("-85.612848642726888 44.701023803183617 151.5 1331 350 DJI_0003.JPG\n")
+
+        out_path = os.path.join(tmp.name, "filtered.txt")
+        copy = GCPFile(GCPFile(gcp_path).make_filtered_copy(out_path, bracket_images, min_images=1))
+        self.assertTrue(copy.exists())
+        self.assertEqual([entry.filename for entry in copy.iter_entries()], ["DJI_0002.JPG"])
 
     def test_null_gcp(self):
         gcp = GCPFile(None)

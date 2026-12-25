@@ -171,6 +171,7 @@ class TestGetXmp(unittest.TestCase):
 XMP_NAMESPACES = (
     'xmlns:drone-dji="http://www.dji.com/drone-dji/1.0/" '
     'xmlns:Camera="http://pix4d.com/camera/1.0/" '
+    'xmlns:drone-skydio="https://www.skydio.com/drone-skydio/1.0/" '
     'xmlns:tiff="http://ns.adobe.com/tiff/1.0/" '
     'xmlns:aux="http://ns.adobe.com/exif/1.0/aux/"'
 )
@@ -645,6 +646,20 @@ class TestCameraAngles(unittest.TestCase):
     def camera(self, yaw, pitch, roll, make='Example', **kwargs):
         return self.photo({'Camera:Yaw': yaw, 'Camera:Pitch': pitch, 'Camera:Roll': roll}, make=make, **kwargs)
 
+    def skydio(self, yaw, pitch, roll, form='elements', camera={}, place=PLACES[0]):
+        values = {'drone-skydio:' + name: value for name, value in (('Roll', roll), ('Pitch', pitch), ('Yaw', yaw))
+                  if value is not None}
+        tag = 'drone-skydio:CameraOrientationNED'
+        if form == 'elements':
+            inner = ''.join('<%s>%s</%s>' % (k, v, k) for k, v in values.items())
+            tag = '<%s rdf:parseType="Resource">%s</%s>' % (tag, inner, tag)
+        else:
+            tag = '<%s %s/>' % (tag, ' '.join('%s="%s"' % item for item in values.items()))
+        gps = {piexif.GPSIFD.GPSLatitudeRef: b'N', piexif.GPSIFD.GPSLatitude: ((int(place[0]), 1), (0, 1), (0, 1)),
+               piexif.GPSIFD.GPSLongitudeRef: b'E', piexif.GPSIFD.GPSLongitude: ((int(place[1]), 1), (0, 1), (0, 1))}
+        xmp = build_xmp_packet((camera, {})).replace('</rdf:Description>', tag + '</rdf:Description>')
+        return load_photo(self.tmpdir.name, 'skydio.jpg', xmp, make_exif('Skydio', 'Example', gps))
+
     def check(self, photo, view, top=None, degrees=0.1):
         actual_view, actual_top = camera_axes(photo)
         tolerance = math.radians(degrees)
@@ -741,6 +756,69 @@ class TestCameraAngles(unittest.TestCase):
                     photo = self.dji((90, gimbal_pitch, roll), 90)
                     self.assertEqual(photo.pitch, tilt)
                     self.check(photo, tilted(EAST, tilt))
+
+    def test_gimbal_angles_all_zero_are_unknown(self):
+        # A DJI Mini 2 writes them, next to a real yaw of the aircraft
+        for make in ('DJI', 'Hasselblad'):
+            for flight_yaw in (None, 90):
+                with self.subTest(make=make, flight_yaw=flight_yaw):
+                    photo = self.dji(('+0.00', '+0.00', '+0.00'), flight_yaw, make=make)
+                    # stages/dataset.py makes sky masks for photos without a pitch
+                    self.assertEqual((photo.yaw, photo.pitch, photo.roll), (None, None, None))
+                    self.assertFalse(photo.has_opk())
+                    self.assertNotIn('opk', photo.to_opensfm_exif(horizon_angles=True))
+
+    def test_angles_near_the_horizon_are_left_out(self):
+        for place in PLACES:
+            for tilt, looks_at_ground in ((0, True), (84, True), (86, False), (90, False), (120, False), (180, False)):
+                photos = {
+                    'pitch': self.camera(30, tilt, 0, place=place),
+                    'roll': self.camera(30, 0, tilt, place=place),
+                    'gimbal': self.dji((30, tilt - 90, 0), 30, place=place),
+                    'turned gimbal': self.dji((30, tilt - 90, 180), 30, place=place),
+                    'gimbal without yaw': self.dji((None, tilt - 90, 0), 30, place=place),
+                }
+                for name, photo in photos.items():
+                    with self.subTest(place=place, tilt=tilt, angles=name):
+                        self.assertEqual('opk' in photo.to_opensfm_exif(), looks_at_ground)
+                        self.assertEqual(photo.to_opensfm_exif(horizon_angles=True)['opk'],
+                                         {'omega': photo.omega, 'phi': photo.phi, 'kappa': photo.kappa})
+
+    def test_skydio_orientation(self):
+        for form in ('elements', 'attributes'):
+            for yaw, direction in ((0, NORTH), (90, EAST), (180, SOUTH), (270, WEST)):
+                with self.subTest(form=form, yaw=yaw):
+                    photo = self.skydio(yaw, -45, 0, form)
+                    self.assertEqual((photo.yaw, photo.pitch, photo.roll), (yaw, 45, 0))
+                    self.check(photo, tilted(direction, 45))
+                    self.check(self.skydio(yaw, -90, 0, form), DOWN, direction)
+                    # The roll turns the camera around its viewing axis
+                    self.check(self.skydio(yaw, -45, 90, form), tilted(direction, 45))
+
+    def test_skydio_orientation_equals_the_camera_tags(self):
+        # The two sets of angles that one photo of a Skydio X10 carries
+        camera = self.camera(241.662, 0.496, -0.965)
+        for form in ('elements', 'attributes'):
+            photo = self.skydio(304.465, -88.916, -62.799, form)
+            for angle in ('omega', 'phi', 'kappa'):
+                with self.subTest(form=form, angle=angle):
+                    self.assertAlmostEqual(getattr(photo, angle), getattr(camera, angle), delta=0.002)
+
+    def test_camera_tags_win_over_the_skydio_orientation(self):
+        tags = {'Camera:Yaw': 90, 'Camera:Pitch': 45, 'Camera:Roll': 0}
+        photo = self.skydio(180, -80, 90, camera=tags)
+        self.assertEqual((photo.yaw, photo.pitch, photo.roll), (90, 45, 0))
+        self.check(photo, tilted(EAST, 45))
+
+    def test_unusable_skydio_orientation_gives_no_angles(self):
+        for form in ('elements', 'attributes'):
+            for angles in ((None, -45, 0), (90, None, 0), (90, -45, None), (90, '', 0), (90, 'unknown', 0),
+                           (90, 'nan', 0), (None, None, None)):
+                with self.subTest(form=form, angles=angles):
+                    photo = self.skydio(*angles, form)
+                    self.assertEqual((photo.yaw, photo.pitch, photo.roll), (None, None, None))
+                    self.assertFalse(photo.has_opk())
+                    self.assertEqual((photo.latitude, photo.longitude), PLACES[0])
 
 
 if __name__ == '__main__':

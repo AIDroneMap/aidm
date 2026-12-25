@@ -1,5 +1,6 @@
 import io
 import logging
+import math
 import re
 import os
 import struct
@@ -19,6 +20,10 @@ from opensfm.geo import opk_from_ypr
 
 # XMP packets sit near the start of the file, so read this much first
 XMP_PREFIX_SIZE = 1024 * 1024
+
+# In degrees. A camera that looks less far down meets the ground more than 11
+# flight heights away, or never
+MIN_ANGLE_BELOW_HORIZON = 5
 
 projections = ['perspective', 'fisheye', 'fisheye_opencv', 'brown', 'dual', 'equirectangular', 'spherical']
 
@@ -256,9 +261,9 @@ class ODM_Photo:
         self.yaw = None
         self.pitch = None
         self.roll = None
-        # True when the angles are those of a DJI gimbal. The roll then turns
-        # the camera around its viewing axis, clockwise seen from behind it,
-        # and leaves the viewing direction as it is
+        # True when the angles are those of a gimbal, as DJI and Skydio drones
+        # write them. The roll then turns the camera around its viewing axis,
+        # clockwise seen from behind it, and leaves the viewing direction as it is
         self.gimbal_angles = False
         # OPK angles, computed from the camera angles and the position
         self.omega = None
@@ -316,6 +321,19 @@ class ODM_Photo:
             self.dls_roll = geo_entry.roll
         self.gps_xy_stddev = geo_entry.horizontal_accuracy
         self.gps_z_stddev = geo_entry.vertical_accuracy
+        self.drop_position_without_fix()
+
+    def drop_position_without_fix(self):
+        """
+        Remove a position at exactly latitude 0, longitude 0.
+
+        A camera without a GPS fix often writes it. The altitude stays, since
+        one photo without it turns the altitudes off for the whole job.
+        """
+        if self.latitude == 0 and self.longitude == 0:
+            log.WARNING("%s has no GPS fix (latitude 0, longitude 0), it counts as a photo without a position" % self.filename)
+            self.latitude = self.longitude = None
+            self.omega = self.phi = self.kappa = None
 
     def parse_exif_values(self, _path_file):
         # Disable exifread log
@@ -424,12 +442,6 @@ class ODM_Photo:
                 
             except Exception as e:
                 log.WARNING("Cannot read extended EXIF tags for %s: %s" % (self.filename, str(e)))
-
-            # Warn if GPS coordinates are suspiciously wrong
-            if self.latitude is not None and self.latitude == 0 and \
-                self.longitude is not None and self.longitude == 0:
-                log.WARNING("%s has GPS position (0,0), possibly corrupted" % self.filename)
-
 
             # Extract XMP tags
             f.seek(0)
@@ -629,11 +641,13 @@ class ODM_Photo:
 
             if self.camera_make.lower() in ['dji', 'hasselblad']:
                 self.read_gimbal_angles(merged_xtags)
+            elif not self.has_ypr():
+                self.read_skydio_angles(merged_xtags)
 
             # Normalize to the conventions of the camera angles in __init__
             if self.has_ypr():
-                # DJI pitch: -90 --> nadir camera, 0 --> camera looks at the horizon
-                if self.camera_make.lower() in ['dji', 'hasselblad']:
+                # DJI and Skydio pitch: -90 --> nadir camera, 0 --> camera looks at the horizon
+                if self.gimbal_angles or self.camera_make.lower() in ['dji', 'hasselblad']:
                     self.pitch = 90 + self.pitch
 
                 # senseFly roll: 10 --> left side of the camera 10 degrees down
@@ -659,6 +673,7 @@ class ODM_Photo:
         self.band_name = sanitize_band_name(self.band_name)
 
         self.compute_focal(tags, merged_xtags)
+        self.drop_position_without_fix()
         self.compute_opk()
 
     def read_gimbal_angles(self, xtags):
@@ -667,7 +682,8 @@ class ODM_Photo:
 
         They only have a meaning together: a gimbal can write a roll of 180
         with a yaw that is turned by 180, for a camera that did not move.
-        Without a usable gimbal yaw the angles stay as they are.
+        Without a usable gimbal yaw the angles stay as they are. When all
+        three are 0 the drone does not know them, and the photo has no angles.
         """
         try:
             angles = [self.get_xmp_tag(xtags, 'drone-dji:Gimbal%sDegree' % name) for name in ('Yaw', 'Pitch', 'Roll')]
@@ -678,11 +694,37 @@ class ODM_Photo:
             log.WARNING("Cannot read gimbal angles for %s: %s" % (self.filename, str(e)))
             return
 
-        # Some small DJI models write 0 for a gimbal yaw that they do not know
+        # Some small DJI models write 0 for a gimbal yaw that they do not know,
+        # and others, such as the Mini 2, write 0 for all three angles
         if yaw == 0 and roll == 0:
+            if pitch == 0:
+                self.yaw = self.pitch = self.roll = None
             return
 
         self.yaw, self.pitch, self.roll = yaw, pitch, roll
+        self.gimbal_angles = True
+
+    def read_skydio_angles(self, xtags):
+        """
+        Set yaw, pitch and roll from the camera orientation of a Skydio drone.
+
+        The tag holds the three angles as elements or as attributes, by the
+        firmware. They mean the same as the angles of a DJI gimbal.
+        """
+        orientation = xtags.get('drone-skydio:CameraOrientationNED')
+        if not isinstance(orientation, dict):
+            return
+        orientation = normalize_xmp_tags(orientation)
+        values = [orientation.get('drone-skydio:' + name) for name in ('Yaw', 'Pitch', 'Roll')]
+        try:
+            angles = [float(value) for value in values]
+        except (TypeError, ValueError):
+            angles = []
+        if not angles or not all(map(math.isfinite, angles)):
+            log.WARNING("Cannot read camera orientation for %s: yaw, pitch and roll are %s" % (self.filename, values))
+            return
+
+        self.yaw, self.pitch, self.roll = angles
         self.gimbal_angles = True
 
     def compute_focal(self, tags, xtags):
@@ -1037,7 +1079,15 @@ class ODM_Photo:
                 ]
             ).lower()
 
-    def to_opensfm_exif(self, rolling_shutter = False, rolling_shutter_readout = 0, gps_accuracy = 10.0):
+    def to_opensfm_exif(self, rolling_shutter = False, rolling_shutter_readout = 0, gps_accuracy = 10.0, horizon_angles = False):
+        """
+        Return the metadata that OpenSfM reads for this photo.
+
+        OpenSfM pairs the photos by the point where the camera axis meets the
+        ground. Near the horizon that point is too far away to be of use, so
+        the angles of such a photo are left out and its position counts,
+        unless horizon_angles is set.
+        """
         capture_time = 0.0
         if self.utc_time is not None:
             capture_time = self.utc_time / 1000.0
@@ -1073,7 +1123,7 @@ class ODM_Photo:
             "camera": self.camera_id()
         }
 
-        if self.has_opk():
+        if self.has_opk() and (horizon_angles or self.looks_at_ground()):
             d['opk'] = {
                 'omega': self.omega,
                 'phi': self.phi,
@@ -1102,6 +1152,13 @@ class ODM_Photo:
             self.phi is not None and \
             self.kappa is not None
     
+    def looks_at_ground(self):
+        """True when the camera looks at least MIN_ANGLE_BELOW_HORIZON down, by its omega and phi."""
+        # The share of the viewing direction that points down:
+        # 1 at nadir, 0 at the horizon, negative above it
+        down = math.cos(math.radians(self.omega)) * math.cos(math.radians(self.phi))
+        return down >= math.sin(math.radians(MIN_ANGLE_BELOW_HORIZON))
+
     def has_speed(self):
         return self.speed_x is not None and \
                 self.speed_y is not None and \

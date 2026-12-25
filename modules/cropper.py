@@ -151,13 +151,15 @@ class Cropper:
         if os.path.isfile(tmp_bounds_geojson_path):
             os.unlink(tmp_bounds_geojson_path)
 
+        # PDAL wraps --filespec in single quotes for an SQL filter and treats it as a glob.
         run(['pdal', 'tindex', 'create',
-            '--tindex', tmp_bounds_geojson_path,
+            '--tindex', os.path.basename(tmp_bounds_geojson_path),
             '-f', 'GeoJSON',
             '--threshold', '1',
             '--resolution', edge_length,
             '--t_srs=%s' % pc_wkt,
-            '--filespec', decimated_pointcloud_path])
+            '--filespec', os.path.basename(decimated_pointcloud_path)],
+            cwd=os.path.dirname(os.path.abspath(decimated_pointcloud_path)))
     
         if not os.path.isfile(tmp_bounds_geojson_path): 
             raise RuntimeError("Could not determine point cloud boundaries")

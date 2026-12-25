@@ -69,11 +69,24 @@ class ODMSplitStage(types.ODM_Stage):
         if io.file_exists(image_groups_file):
             outputs['large'] = True
         elif len(photos) > args.split:
-            # check for availability of geotagged photos
-            if reconstruction.has_geotagged_photos():
+            # A few photos without a position do not stop the split. A job that an
+            # earlier version processed all at once stays that way until this stage runs again.
+            if reconstruction.has_geotagged_photos() or \
+               (reconstruction.has_mostly_geotagged_photos() and
+                    (self.rerun() or not OSFMContext(tree.opensfm).is_set_up_without_split())):
                 outputs['large'] = True
             else:
                 log.WARNING('Could not perform split-merge as GPS information in photos or image_groups.txt is missing.')
+
+        # OpenSfM puts no photo without a position in a submodel, but would match it with
+        # all others first. This runs on every start, so the later stages see the same photos.
+        if outputs['large'] and reconstruction.has_mostly_geotagged_photos():
+            left_out = reconstruction.leave_out_photos_without_position(args.primary_band)
+            if left_out > 0:
+                log.WARNING("Leaving out %s of %s photos%s: they have no position, and a split job needs one. "
+                            "A geo.txt file can give it to them." %
+                            (left_out, len(photos), ", all bands of their captures" if reconstruction.multi_camera else ""))
+                photos = reconstruction.photos
 
         if outputs['large']:
             # If we have a cluster address, we'll use a distributed workflow
@@ -100,7 +113,9 @@ class ODMSplitStage(types.ODM_Stage):
                 ]
 
                 octx.setup(args, tree.dataset_raw, photos, reconstruction=reconstruction, append_config=config, rerun=self.rerun())
-                octx.photos_to_metadata(photos, args.rolling_shutter, args.rolling_shutter_readout, args.gps_accuracy, self.rerun())
+                # Triangulation starts from the angles of every photo
+                octx.photos_to_metadata(photos, args.rolling_shutter, args.rolling_shutter_readout, args.gps_accuracy, self.rerun(),
+                                        horizon_angles=args.sfm_algorithm == 'triangulation')
 
                 self.update_progress(5)
 

@@ -198,6 +198,13 @@ class TestRunWithoutShell(unittest.TestCase):
             self.assertEqual(raised.exception.errorCode, code)
         self.assertEqual(system.running_subprocesses, [])
 
+    def test_cwd_changes_working_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            expected = os.path.realpath(tmp)
+            with contextlib.redirect_stdout(io.StringIO()) as printed:
+                system.run([sys.executable, "-c", "import os; print(os.getcwd())"], quiet=True, cwd=tmp)
+            self.assertEqual(os.path.realpath(printed.getvalue().strip()), expected)
+
     def test_stopping_the_job_stops_the_program(self):
         # The program prints its PID, which reaches this test through the
         # output of the engine process that runs it
