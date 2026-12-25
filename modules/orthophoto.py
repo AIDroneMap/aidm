@@ -31,6 +31,23 @@ def get_orthophoto_vars(args):
         'NUM_THREADS': args.max_concurrency
     }
 
+def _band_minmax(band):
+    """Return (min, max) over all finite pixels of band, ignoring nodata tags."""
+    bx, by = band.GetBlockSize()
+    lo, hi = float("inf"), float("-inf")
+    for y in range(0, band.YSize, by):
+        h = min(by, band.YSize - y)
+        for x in range(0, band.XSize, bx):
+            w = min(bx, band.XSize - x)
+            arr = band.ReadAsArray(x, y, w, h)
+            finite = arr[np.isfinite(arr)]
+            if finite.size == 0:
+                continue
+            lo = min(lo, float(finite.min()))
+            hi = max(hi, float(finite.max()))
+    return lo, hi
+
+
 def generate_png(orthophoto_file, output_file=None, outsize=None):
     if output_file is None:
         base, ext = os.path.splitext(orthophoto_file)
@@ -51,11 +68,15 @@ def generate_png(orthophoto_file, output_file=None, outsize=None):
             green = bands.get(gdal.GCI_GreenBand)
             blue = bands.get(gdal.GCI_BlueBand)
             if red is None or green is None or blue is None:
-                params.append("-b 1 -b 2 -b 3")
+                selected_bands = [1, 2, 3]
             else:
-                params.append("-b %s -b %s -b %s" % (red, green, blue))                
+                selected_bands = [red, green, blue]
+            params.append("-b %s -b %s -b %s" % tuple(selected_bands))
         elif gtif.RasterCount <= 2:
+            selected_bands = [1]
             params.append("-b 1")
+        else:
+            selected_bands = []
         
         alpha = bands.get(gdal.GCI_AlphaBand)
         if alpha is not None:
@@ -66,7 +87,21 @@ def generate_png(orthophoto_file, output_file=None, outsize=None):
         dtype = gtif.GetRasterBand(1).DataType
         if dtype != gdal.GDT_Byte:
             params.append("-ot Byte")
-            if gtif.RasterCount >= 3:
+            # Marked reflectance orthophotos set nodata=0, which causes
+            # gdal_translate to exclude valid zero pixels when auto-scaling.
+            # Compute explicit bounds over all pixels without changing the file.
+            has_zero_nodata = _is_float_raster(gtif) and any(
+                gtif.GetRasterBand(idx).GetNoDataValue() == 0
+                for idx in range(1, gtif.RasterCount + 1)
+            )
+            if has_zero_nodata:
+                for out_idx, src_idx in enumerate(selected_bands, start=1):
+                    lo, hi = _band_minmax(gtif.GetRasterBand(src_idx))
+                    if math.isfinite(lo) and math.isfinite(hi) and hi > lo:
+                        params.append("-scale_%d %s %s 0 255" % (out_idx, repr(lo), repr(hi)))
+                    else:
+                        params.append("-scale_%d" % out_idx)
+            elif gtif.RasterCount >= 3:
                 params.append("-scale_1 -scale_2 -scale_3")
             elif gtif.RasterCount <= 2:
                 params.append("-scale_1")
@@ -178,17 +213,23 @@ def is_reflectance_job(args, reconstruction):
     return not any(photo.is_thermal() for photo in reconstruction.photos)
 
 
+def _check_gdal_error(err, action, raster_path, band_idx):
+    if err != gdal.CE_None:
+        raise RuntimeError("Cannot %s nodata value on %s band %d: %s"
+                           % (action, raster_path, band_idx, gdal.GetLastErrorMsg()))
+
+
 def set_nodata_value(raster_path, value=0):
     """Set the nodata value on every band of a floating point GeoTIFF."""
     ds = gdal.Open(raster_path, gdal.GA_Update)
     if ds is None:
-        log.WARNING("Cannot open %s to set nodata value" % raster_path)
-        return False
+        raise RuntimeError("Cannot open %s to set nodata value: %s"
+                           % (raster_path, gdal.GetLastErrorMsg()))
     try:
         if not _is_float_raster(ds):
             return False
         for idx in range(1, ds.RasterCount + 1):
-            ds.GetRasterBand(idx).SetNoDataValue(value)
+            _check_gdal_error(ds.GetRasterBand(idx).SetNoDataValue(value), "set", raster_path, idx)
         ds.FlushCache()
         return True
     finally:
@@ -199,7 +240,8 @@ def clear_nodata_value(raster_path, value=0):
     """Remove the nodata value when it matches value on a floating point GeoTIFF."""
     ds = gdal.Open(raster_path, gdal.GA_ReadOnly)
     if ds is None:
-        return False
+        raise RuntimeError("Cannot open %s to read nodata value: %s"
+                           % (raster_path, gdal.GetLastErrorMsg()))
     try:
         if not _is_float_raster(ds):
             return False
@@ -211,12 +253,12 @@ def clear_nodata_value(raster_path, value=0):
 
     ds = gdal.Open(raster_path, gdal.GA_Update)
     if ds is None:
-        log.WARNING("Cannot open %s to clear nodata value" % raster_path)
-        return False
+        raise RuntimeError("Cannot open %s to clear nodata value: %s"
+                           % (raster_path, gdal.GetLastErrorMsg()))
     try:
         for idx in range(1, ds.RasterCount + 1):
             if ds.GetRasterBand(idx).GetNoDataValue() == value:
-                ds.GetRasterBand(idx).DeleteNoDataValue()
+                _check_gdal_error(ds.GetRasterBand(idx).DeleteNoDataValue(), "clear", raster_path, idx)
         ds.FlushCache()
         return True
     finally:
@@ -226,9 +268,10 @@ def clear_nodata_value(raster_path, value=0):
 def post_orthophoto_steps(args, bounds_file_path, orthophoto_file, orthophoto_tiles_dir, resolution, reconstruction, tree, embed_gcp_meta=False):
     mark_nodata = is_reflectance_job(args, reconstruction)
     # A merged orthophoto from a split job already carries nodata=0 from its
-    # feathered submodel inputs. Clear it while building derived outputs so
-    # their scaling and masks match an unmarked raster.
-    if mark_nodata and (args.crop > 0 or args.boundary or args.orthophoto_png or args.orthophoto_kmz or args.tiles):
+    # feathered submodel inputs. Clear it before cropping, KMZ or tiles so
+    # their scaling and masks match an unmarked raster; generate_png computes
+    # scaling bounds over all pixels so callers after this stage also match.
+    if mark_nodata and (args.crop > 0 or args.boundary or args.orthophoto_kmz or args.tiles):
         clear_nodata_value(orthophoto_file, 0)
 
     if args.crop > 0 or args.boundary:

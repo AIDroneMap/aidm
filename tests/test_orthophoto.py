@@ -356,6 +356,7 @@ from types import SimpleNamespace
 from osgeo import gdal, osr
 
 from modules import config as odm_config
+from stages.odm_orthophoto import ODMOrthoPhotoStage
 
 
 def write_ms_raster(path, data, gdal_dtype=gdal.GDT_Float32, origin_x=ORIGIN_X, origin_y=ORIGIN_Y,
@@ -590,6 +591,173 @@ class TestReflectanceNoData(OrthophotoTestCase):
                 self.run_post(tif, self.path("%s_tiles" % label),
                               self.make_args(radiometric_calibration=cal), FakeReconstruction(photos))
                 self.assertEqual(band_nodata_lines(tif), [])
+
+    def test_generate_png_matches_unmarked_with_opaque_zero(self):
+        """Report-style PNG preview after marking matches unmarked output even with opaque zero pixels."""
+        data = synthetic_ms_float(256, 256, bands=5)
+        # Place an opaque zero reflectance sample alongside the positive [0.1, 0.9] gradient.
+        for b in range(4):
+            data[b, 32:224, 32:224] = np.linspace(0.1, 0.9, 192, dtype=np.float32)[None, :]
+            data[b, 100:110, 100:110] = 0.0
+        data[4, 100:110, 100:110] = 255.0
+
+        unmarked = self.path("report_unmarked.tif")
+        marked = self.path("report_marked.tif")
+        write_ms_raster(unmarked, data)
+        write_ms_raster(marked, data)
+        self.assertTrue(orthophoto.set_nodata_value(marked, 0))
+
+        for label, outsize in (("full", None), ("preview", 128)):
+            with self.subTest(size=label):
+                png_unmarked = self.path("out_%s_unmarked.png" % label)
+                png_marked = self.path("out_%s_marked.png" % label)
+                orthophoto.generate_png(unmarked, png_unmarked, outsize=outsize)
+                orthophoto.generate_png(marked, png_marked, outsize=outsize)
+                self.assertEqual(sha256(png_marked), sha256(png_unmarked))
+                self.assertEqual(band_nodata_lines(marked), ["NoData Value=0"] * 5)
+                self.assertFalse(os.path.exists(marked + ".aux.xml"))
+
+        cog_unmarked = self.path("report_cog_unmarked.tif")
+        cog_marked = self.path("report_cog_marked.tif")
+        write_ms_raster(cog_unmarked, data)
+        write_ms_raster(cog_marked, data)
+        recon = FakeReconstruction([FakePhoto(thermal=False)])
+        self.run_post(cog_unmarked, self.path("ct1"),
+                      self.make_args(radiometric_calibration="none", cog=True), recon)
+        self.run_post(cog_marked, self.path("ct2"),
+                      self.make_args(radiometric_calibration="camera", cog=True), recon)
+        png_cog_unmarked = self.path("cog_preview_unmarked.png")
+        png_cog_marked = self.path("cog_preview_marked.png")
+        orthophoto.generate_png(cog_unmarked, png_cog_unmarked, outsize=128)
+        orthophoto.generate_png(cog_marked, png_cog_marked, outsize=128)
+        self.assertEqual(sha256(png_cog_marked), sha256(png_cog_unmarked))
+        self.assertEqual(band_nodata_lines(cog_marked), ["NoData Value=0"] * 5)
+
+    def test_split_merge_crop_only_clears_and_restores_nodata(self):
+        """A crop-only split merge matches the unmarked crop and keeps NoData Value=0."""
+        data = synthetic_ms_float(256, 256, bands=5)
+        recon = FakeReconstruction([FakePhoto(thermal=False)])
+        bounds_path = self.path("crop_bounds.gpkg")
+        crop_poly = [(40, 40), (260, 40), (260, 200), (40, 200)]
+        write_cutline(bounds_path, crop_poly, crop_poly)
+
+        def run_crop_split(cal, tag):
+            work = os.path.join(self.tmp, tag)
+            os.makedirs(work)
+            pairs = []
+            for idx, offset in enumerate((0.0, 64.0)):
+                ortho = os.path.join(work, "sub%d.tif" % idx)
+                feathered = os.path.join(work, "sub%d_feathered.tif" % idx)
+                cut = os.path.join(work, "sub%d_cut.tif" % idx)
+                ox = ORIGIN_X + offset * PIXEL
+                write_ms_raster(ortho, data, origin_x=ox)
+                write_ms_raster(cut, np.zeros_like(data), origin_x=ox)
+                self.run_post(ortho, os.path.join(work, "sub%d_tiles" % idx),
+                              self.make_args(radiometric_calibration=cal), recon)
+                orthophoto.feather_raster(ortho, feathered, blend_distance=8)
+                pairs.append((feathered, cut))
+
+            merged = os.path.join(work, "odm_orthophoto.tif")
+            orthophoto.merge(pairs, merged, orthophoto.get_orthophoto_vars(self.make_args()), max_workers=1)
+            orthophoto.post_orthophoto_steps(
+                self.make_args(radiometric_calibration=cal, crop=1),
+                bounds_path, merged, os.path.join(work, "tiles"),
+                resolution=50.0, reconstruction=recon, tree=self.make_tree(), embed_gcp_meta=False,
+            )
+            return merged
+
+        marked_merged = run_crop_split("camera", "crop_split_marked")
+        base_merged = run_crop_split("none", "crop_split_base")
+
+        with rasterio.open(marked_merged) as ds:
+            self.assertLess(ds.width, 320)
+            self.assertLess(ds.height, 256)
+        self.assertEqual(band_nodata_lines(marked_merged), ["NoData Value=0"] * 5)
+        self.assertEqual(band_nodata_lines(base_merged), [])
+        self.assert_same_bands(marked_merged, base_merged)
+
+    def test_non_georeferenced_stage_sets_nodata_only_for_reflectance(self):
+        """ODMOrthoPhotoStage marks non-georeferenced reflectance renders and skips others."""
+        data = synthetic_ms_float(128, 128, bands=5)
+
+        class NonGeoPhoto(FakePhoto):
+            def __init__(self, thermal=False, band_name="RGB"):
+                super().__init__(thermal=thermal)
+                self.band_name = band_name
+
+        class NonGeoReconstruction(FakeReconstruction):
+            multi_camera = []
+
+            def is_georeferenced(self):
+                return False
+
+            def has_gcp(self):
+                return False
+
+        cases = [
+            ("calibrated_ms", "camera", [NonGeoPhoto(False, "Red")], ["NoData Value=0"] * 5),
+            ("uncalibrated", "none", [NonGeoPhoto(False, "Red")], []),
+            ("thermal", "camera", [NonGeoPhoto(True, "LWIR")], []),
+        ]
+        for label, cal, photos, expected in cases:
+            with self.subTest(case=label):
+                out_dir = os.path.join(self.tmp, "stage_%s" % label)
+                os.makedirs(out_dir)
+                render = os.path.join(out_dir, "odm_orthophoto_render.tif")
+                tif = os.path.join(out_dir, "odm_orthophoto.tif")
+                tree = SimpleNamespace(
+                    odm_orthophoto=out_dir,
+                    odm_orthophoto_tif=tif,
+                    odm_orthophoto_render=render,
+                    odm_orthophoto_log=os.path.join(out_dir, "log.txt"),
+                    odm_orthophoto_corners=os.path.join(out_dir, "corners.txt"),
+                    orthophoto_tiles=os.path.join(out_dir, "tiles"),
+                    odm_texturing=out_dir,
+                    odm_25dtexturing=out_dir,
+                    odm_textured_model_obj="model.obj",
+                    opensfm_reconstruction=os.path.join(out_dir, "recon.json"),
+                )
+                args = self.make_args(
+                    radiometric_calibration=cal,
+                    skip_orthophoto=False,
+                    orthophoto_resolution=50.0,
+                    ignore_gsd=False,
+                    use_3dmesh=False,
+                )
+                stage = ODMOrthoPhotoStage("odm_orthophoto", args)
+                recon = NonGeoReconstruction(photos)
+
+                def fake_run(cmd, env_vars=None):
+                    write_ms_raster(render, data)
+
+                with mock.patch("stages.odm_orthophoto.gsd.cap_resolution", return_value=50.0), \
+                     mock.patch("stages.odm_orthophoto.system.run", side_effect=fake_run), \
+                     mock.patch("stages.odm_orthophoto.pseudogeo.add_pseudo_georeferencing"):
+                    stage.process(args, {"tree": tree, "reconstruction": recon, "large": False})
+
+                self.assertTrue(os.path.isfile(tif))
+                self.assertEqual(band_nodata_lines(tif), expected)
+
+    def test_gdal_nodata_errors_raise(self):
+        """GDAL open or mutation failures raise RuntimeError instead of succeeding silently."""
+        missing = self.path("missing.tif")
+        with self.assertRaises(RuntimeError):
+            orthophoto.set_nodata_value(missing, 0)
+        with self.assertRaises(RuntimeError):
+            orthophoto.clear_nodata_value(missing, 0)
+
+        data = synthetic_ms_float(64, 64, bands=5)
+        tif = self.path("err.tif")
+        write_ms_raster(tif, data)
+
+        with mock.patch.object(gdal.Band, "SetNoDataValue", return_value=gdal.CE_Failure):
+            with self.assertRaises(RuntimeError):
+                orthophoto.set_nodata_value(tif, 0)
+
+        self.assertTrue(orthophoto.set_nodata_value(tif, 0))
+        with mock.patch.object(gdal.Band, "DeleteNoDataValue", return_value=gdal.CE_Failure):
+            with self.assertRaises(RuntimeError):
+                orthophoto.clear_nodata_value(tif, 0)
 
 
 if __name__ == '__main__':
