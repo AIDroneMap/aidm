@@ -261,9 +261,9 @@ class ODM_Photo:
         self.yaw = None
         self.pitch = None
         self.roll = None
-        # True when the angles are those of a DJI gimbal. The roll then turns
-        # the camera around its viewing axis, clockwise seen from behind it,
-        # and leaves the viewing direction as it is
+        # True when the angles are those of a gimbal, as DJI and Skydio drones
+        # write them. The roll then turns the camera around its viewing axis,
+        # clockwise seen from behind it, and leaves the viewing direction as it is
         self.gimbal_angles = False
         # OPK angles, computed from the camera angles and the position
         self.omega = None
@@ -634,11 +634,13 @@ class ODM_Photo:
 
             if self.camera_make.lower() in ['dji', 'hasselblad']:
                 self.read_gimbal_angles(merged_xtags)
+            elif not self.has_ypr():
+                self.read_skydio_angles(merged_xtags)
 
             # Normalize to the conventions of the camera angles in __init__
             if self.has_ypr():
-                # DJI pitch: -90 --> nadir camera, 0 --> camera looks at the horizon
-                if self.camera_make.lower() in ['dji', 'hasselblad']:
+                # DJI and Skydio pitch: -90 --> nadir camera, 0 --> camera looks at the horizon
+                if self.gimbal_angles or self.camera_make.lower() in ['dji', 'hasselblad']:
                     self.pitch = 90 + self.pitch
 
                 # senseFly roll: 10 --> left side of the camera 10 degrees down
@@ -692,6 +694,29 @@ class ODM_Photo:
             return
 
         self.yaw, self.pitch, self.roll = yaw, pitch, roll
+        self.gimbal_angles = True
+
+    def read_skydio_angles(self, xtags):
+        """
+        Set yaw, pitch and roll from the camera orientation of a Skydio drone.
+
+        The tag holds the three angles as elements or as attributes, by the
+        firmware. They mean the same as the angles of a DJI gimbal.
+        """
+        orientation = xtags.get('drone-skydio:CameraOrientationNED')
+        if not isinstance(orientation, dict):
+            return
+        orientation = normalize_xmp_tags(orientation)
+        values = [orientation.get('drone-skydio:' + name) for name in ('Yaw', 'Pitch', 'Roll')]
+        try:
+            angles = [float(value) for value in values]
+        except (TypeError, ValueError):
+            angles = []
+        if not angles or not all(map(math.isfinite, angles)):
+            log.WARNING("Cannot read camera orientation for %s: yaw, pitch and roll are %s" % (self.filename, values))
+            return
+
+        self.yaw, self.pitch, self.roll = angles
         self.gimbal_angles = True
 
     def compute_focal(self, tags, xtags):
