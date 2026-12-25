@@ -180,14 +180,40 @@ IMAGES_DIR="$WORK/project/images"
 
 # Download the zip at URL $1 once, into a folder named after its SHA-256 $2,
 # and check its SHA-256 on every run. Sets DOWNLOADED to its path.
+# Retries any refused or failed download with waits up to 60 seconds and a
+# total limit of 360 seconds, so it fits inside the 15 minute Golden comparison
+# step of .github/workflows/release.yml.
 download() {
     local url="$1" sha256="$2" zip
     zip="$CACHE/$sha256/${url##*/}"
     if [ ! -f "$zip" ]; then
         log "Downloading ${url##*/} to $(dirname "$zip")"
         mkdir -p "$(dirname "$zip")"
-        curl -fsSL --retry 3 -o "$zip.tmp" "$url"
-        mv "$zip.tmp" "$zip"
+        local delays=(10 20 40 60 60 60 60)
+        local deadline=$((SECONDS + 360))
+        local delay remaining reason=""
+        for delay in 0 "${delays[@]}"; do
+            if [ "$delay" -gt 0 ]; then
+                if [ "$((SECONDS + delay))" -ge "$deadline" ]; then
+                    break
+                fi
+                log "Trying ${url##*/} again in $delay seconds"
+                sleep "$delay"
+            fi
+            remaining=$((deadline - SECONDS))
+            if [ "$remaining" -le 0 ]; then
+                break
+            fi
+            if reason=$(curl -fsSL --connect-timeout 30 --speed-time 60 --speed-limit 1 --max-time "$remaining" -o "$zip.tmp" "$url" 2>&1); then
+                mv "$zip.tmp" "$zip"
+                break
+            fi
+            rm -f "$zip.tmp"
+            log "Download of $url failed: $reason"
+        done
+        if [ ! -f "$zip" ]; then
+            fail "could not download $url: $reason"
+        fi
     fi
 
     local sum

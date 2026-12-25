@@ -1,0 +1,134 @@
+# Exercises download() in scripts/smoke-test.sh against a local HTTP server
+# that refuses downloads.
+import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import subprocess
+import tempfile
+import threading
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "scripts" / "smoke-test.sh"
+
+
+def extract_function(source, name):
+    """Return the shell function definition named name from source."""
+    match = re.search(rf"^{re.escape(name)}\(\) \{{\n.*?^\}}\n", source, re.MULTILINE | re.DOTALL)
+    if not match:
+        raise AssertionError(f"Function {name}() not found in {SCRIPT}")
+    return match.group(0)
+
+
+class TestSmokeDownload(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.work = Path(tmp.name)
+        self.cache = self.work / "cache"
+        self.calls = self.work / "calls"
+        self.bindir = self.work / "bin"
+        self.bindir.mkdir()
+        sleep_stub = self.bindir / "sleep"
+        sleep_stub.write_text('#!/usr/bin/env bash\necho "sleep $*" >> "$CALLS"\n')
+        sleep_stub.chmod(0o755)
+        self.env = {k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")}
+        self.env["PATH"] = f"{self.bindir}{os.pathsep}{self.env['PATH']}"
+        self.env["CALLS"] = str(self.calls)
+        source = SCRIPT.read_text()
+        self.helpers = "\n".join(extract_function(source, name) for name in ("log", "fail", "download"))
+
+    def serve(self, *answers):
+        """Serve the answers in order, then repeat the last one. An int is an
+        HTTP status, bytes are a 200 body. Returns the URL and request list."""
+        requests = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                answer = answers[min(len(requests), len(answers) - 1)]
+                requests.append(self.path)
+                body = b"" if isinstance(answer, int) else answer
+                self.send_response(answer if isinstance(answer, int) else 200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return f"http://127.0.0.1:{server.server_port}/dataset.zip", requests
+
+    def run_download(self, url, sha256):
+        script = f'set -euo pipefail\nCACHE={shlex.quote(str(self.cache))}\n{self.helpers}\ndownload "$1" "$2"\necho "DOWNLOADED=$DOWNLOADED"\n'
+        result = subprocess.run(
+            ["bash", "-c", script, "smoke-test-download", url, sha256],
+            env=self.env,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            timeout=60,
+        )
+        sleeps = self.calls.read_text().splitlines() if self.calls.exists() else []
+        return result, sleeps
+
+    def test_script_syntax(self):
+        result = subprocess.run(["bash", "-n", str(SCRIPT)], text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    @unittest.skipUnless(shutil.which("curl"), "curl is required for smoke download tests")
+    def test_refused_download_is_tried_again(self):
+        data = b"fake zip payload"
+        digest = hashlib.sha256(data).hexdigest()
+        url, requests = self.serve(403, 403, data)
+        result, sleeps = self.run_download(url, digest)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(len(requests), 3)
+        self.assertEqual(sleeps, ["sleep 10", "sleep 20"])
+        target = self.cache / digest / "dataset.zip"
+        self.assertEqual(target.read_bytes(), data)
+        self.assertIn(f"DOWNLOADED={target}", result.stdout)
+
+    @unittest.skipUnless(shutil.which("curl"), "curl is required for smoke download tests")
+    def test_download_that_is_always_refused_fails_with_url_and_status(self):
+        digest = "0" * 64
+        url, requests = self.serve(403)
+        result, sleeps = self.run_download(url, digest)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn(f"could not download {url}:", result.stdout)
+        self.assertIn("403", result.stdout)
+        self.assertEqual(len(requests), 8)
+        self.assertEqual(sleeps, ["sleep 10", "sleep 20", "sleep 40", "sleep 60",
+                                  "sleep 60", "sleep 60", "sleep 60"])
+        self.assertFalse((self.cache / digest / "dataset.zip").exists())
+        self.assertFalse((self.cache / digest / "dataset.zip.tmp").exists())
+
+    @unittest.skipUnless(shutil.which("curl"), "curl is required for smoke download tests")
+    def test_wrong_sha256_fails_with_existing_message(self):
+        wrong = b"not the expected archive"
+        actual = hashlib.sha256(wrong).hexdigest()
+        expected = "f" * 64
+        url, requests = self.serve(wrong)
+        result, sleeps = self.run_download(url, expected)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        target = self.cache / expected / "dataset.zip"
+        self.assertIn(
+            f"{target} has SHA-256 {actual}, expected {expected}; removed it, run again to download it again",
+            result.stdout,
+        )
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(sleeps, [])
+        self.assertFalse(target.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
