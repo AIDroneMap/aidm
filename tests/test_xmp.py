@@ -171,9 +171,9 @@ class TestGetXmp(unittest.TestCase):
 
 XMP_NAMESPACES = (
     'xmlns:drone-dji="http://www.dji.com/drone-dji/1.0/" '
+    'xmlns:exifEX="http://cipa.jp/exif/1.0/" '
     'xmlns:Camera="http://pix4d.com/camera/1.0/" '
     'xmlns:drone-skydio="https://www.skydio.com/drone-skydio/1.0/" '
-    'xmlns:exifEX="http://cipa.jp/exif/1.0/" '
     'xmlns:tiff="http://ns.adobe.com/tiff/1.0/" '
     'xmlns:aux="http://ns.adobe.com/exif/1.0/aux/"'
 )
