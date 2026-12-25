@@ -8,10 +8,52 @@ from modules import io
 from modules import log
 from modules import system
 from modules.entwine import build_entwine
+from modules.journal import write_atomic
 import fiona
+import numpy as np
+from pyproj import Proj
 from shapely.geometry import shape
 
-def build_textured_model(input_obj, output_path, reference_lla = None, model_bounds_file=None, rerun=False):
+# Degrees. Rounding alone gives an angle on the central meridian, and this one moves nothing visible.
+MIN_CONVERGENCE = 1e-6
+
+def turn_to_true_north(tileset_path, proj4, lat, lon):
+    """
+    Turn a model that Obj2Tiles placed on the globe from map north to true north.
+
+    Obj2Tiles takes the axes of the model for true east and true north, but they
+    are the axes of the map projection. The angle between the two is the
+    convergence of the meridians. The transform of the root tile is turned by it
+    around the vertical at the reference point. All tiles below the root are in
+    its local frame and stay as they are.
+    :param tileset_path (str) tileset.json of the model
+    :param proj4 (str) map projection of the model
+    :param lat, lon (float) reference point that Obj2Tiles got, in degrees
+    """
+    convergence = Proj(proj4).get_factors(lon, lat, errcheck=True).meridian_convergence
+    if abs(convergence) < MIN_CONVERGENCE:
+        return
+
+    with open(tileset_path, encoding="utf-8") as f:
+        tileset = json.load(f)
+
+    # The 16 numbers go column by column, so each row here is one column of the
+    # matrix: the three axes of the model and its origin, all in ECEF
+    columns = np.array(tileset["root"]["transform"], dtype=float).reshape(4, 4)
+
+    # The vertical is taken from the position and not from an axis of the model,
+    # because Obj2Tiles stores the axes for a glTF viewer, where Z is not up
+    phi, lam, angle = math.radians(lat), math.radians(lon), math.radians(-convergence)
+    x, y, z = math.cos(phi) * math.cos(lam), math.cos(phi) * math.sin(lam), math.sin(phi)
+    cross = np.array([[0, -z, y], [z, 0, -x], [-y, x, 0]])
+    rotation = np.eye(3) + math.sin(angle) * cross + (1 - math.cos(angle)) * cross @ cross
+    columns[:3, :3] = columns[:3, :3] @ rotation.T
+
+    tileset["root"]["transform"] = columns.flatten().tolist()
+    write_atomic(tileset_path, json.dumps(tileset, separators=(",", ":"), allow_nan=False))
+    log.INFO("Turned the 3D tiles model by %.3f degrees, from map north to true north" % -convergence)
+
+def build_textured_model(input_obj, output_path, reference_lla = None, model_bounds_file=None, rerun=False, proj4=None):
     if not os.path.isfile(input_obj):
         log.WARNING("No input OBJ file to process")
         return
@@ -88,6 +130,11 @@ def build_textured_model(input_obj, output_path, reference_lla = None, model_bou
                 shutil.rmtree(output_path)
             except OSError as e:
                 log.WARNING("Cannot remove incomplete 3D tiles model directory %s: %s" % (output_path, str(e)))
+    elif proj4 is not None:
+        try:
+            turn_to_true_north(tileset_path, proj4, lat, lon)
+        except Exception as e:
+            log.WARNING("Cannot turn the 3D tiles model from map north to true north, it stays as Obj2Tiles wrote it: %s" % str(e))
 
 def build_pointcloud(input_pointcloud, output_path, max_concurrency, rerun=False):
     if not os.path.isfile(input_pointcloud):
@@ -144,7 +191,8 @@ def build_3dtiles(args, tree, reconstruction, rerun=False):
         if not os.path.isfile(input_obj):
             input_obj = os.path.join(tree.odm_25dtexturing, tree.odm_textured_model_obj)
 
-        build_textured_model(input_obj, model_output_path, reference_lla, model_bounds_file, rerun or os.path.isdir(model_output_path))
+        build_textured_model(input_obj, model_output_path, reference_lla, model_bounds_file, rerun or os.path.isdir(model_output_path),
+                             proj4=reconstruction.get_proj_srs())
     else:
         log.WARNING("OGC 3D Tiles model %s already generated" % model_output_path)
 
