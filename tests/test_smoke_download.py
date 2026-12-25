@@ -273,47 +273,54 @@ download "$1" "$2"
         self.assertEqual(len(curl_args.read_text().splitlines()), 1)
         self.assertEqual(list((self.cache / digest).glob("*.tmp*")), [])
 
+    @unittest.skipUnless(shutil.which("curl"), "curl is required for smoke download tests")
     def test_active_download_is_not_cut_by_total_limit(self):
-        data = b"complete slow transfer"
+        chunks = [b"chunk-0 ", b"chunk-1 ", b"chunk-2 ", b"chunk-3 ", b"chunk-4 ", b"chunk-5 "]
+        data = b"".join(chunks)
         digest = hashlib.sha256(data).hexdigest()
-        url = "http://127.0.0.1/dataset.zip"
-        curl_args = self.work / "curl-args-slow"
-        script = f"""set -euo pipefail
-CACHE={shlex.quote(str(self.cache))}
-CURL_ARGS={shlex.quote(str(curl_args))}
-out=""
-curl() {{
-    local args=("$@")
-    local i
-    for ((i = 0; i < ${{#args[@]}}; i++)); do
-        if [ "${{args[i]}}" = "-o" ]; then
-            out="${{args[i+1]}}"
-        fi
-        if [ "${{args[i]}}" = "--max-time" ] || [ "${{args[i]}}" = "-m" ]; then
-            echo "curl: (28) Operation timed out"
-            return 28
-        fi
-    done
-    printf '%s\\n' "$*" >> "$CURL_ARGS"
-    printf %s {shlex.quote(data.decode())} > "$out"
-}}
-{self.helpers}
-download "$1" "$2"
-echo "DOWNLOADED=$DOWNLOADED"
-"""
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                for index, chunk in enumerate(chunks):
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+                    if index < len(chunks) - 1:
+                        threading.Event().wait(0.5)
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_port}/dataset.zip"
+
+        short_helpers = self.helpers.replace(
+            "local deadline=$((SECONDS + 360))",
+            "local deadline=$((SECONDS + 2))",
+            1,
+        )
+        self.assertNotEqual(short_helpers, self.helpers)
+        script = f'set -euo pipefail\nCACHE={shlex.quote(str(self.cache))}\n{short_helpers}\ndownload "$1" "$2"\necho "DOWNLOADED=$DOWNLOADED"\n'
         result = subprocess.run(
             ["bash", "-c", script, "smoke-test-download", url, digest],
             env=self.env,
             text=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
-            timeout=60,
+            timeout=30,
         )
         self.assertEqual(result.returncode, 0, result.stdout)
         target = self.cache / digest / "dataset.zip"
         self.assertEqual(target.read_bytes(), data)
         self.assertIn(f"DOWNLOADED={target}", result.stdout)
-        self.assertEqual(len(curl_args.read_text().splitlines()), 1)
+        self.assertEqual(list((self.cache / digest).glob("*.tmp*")), [])
 
     @unittest.skipUnless(shutil.which("curl"), "curl is required for smoke download tests")
     def test_wrong_sha256_fails_with_existing_message(self):
