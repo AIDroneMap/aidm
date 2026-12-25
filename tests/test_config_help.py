@@ -10,8 +10,9 @@ EXPECTED_SENTENCE = (
     "resolution of the chosen quality for all images before applying size limits."
 )
 EXPECTED_ULTRA_PLUS_SENTENCE = (
-    "With ultra-plus, the engine skips that halving, so each depth map of a "
-    "photo above 42 megapixels holds four times as many pixels as with ultra."
+    "With ultra-plus, the engine skips that halving, doubling the nominal "
+    "target resolution and giving four times the nominal target pixel count "
+    "of ultra before GSD sizing and downsampling rounding."
 )
 
 
