@@ -229,7 +229,7 @@ class OSFMContext:
             has_alt = True
             with open(list_path, 'w') as fout:
                 for photo in photos:
-                    if photo.has_geo():
+                    if photo.latitude is not None and photo.longitude is not None:
                         num_gps += 1
                         if photo.altitude is None:
                             has_alt = False
