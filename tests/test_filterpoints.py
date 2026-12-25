@@ -81,6 +81,27 @@ def _write_reconstruction(path, shot_positions, points, gps_accuracy=1.0):
         json.dump(recon, f)
 
 
+class TestAutomaticBoundary(unittest.TestCase):
+    def test_boundary_without_a_new_point_cloud(self):
+        """A start from odm_georeferencing finds the point cloud, and needs the boundary"""
+        self.addCleanup(setattr, config, "args", config.args)
+        with tempfile.TemporaryDirectory() as tmp:
+            project = os.path.join(tmp, "project")
+            os.makedirs(project)
+            args = config.config(["--project-path", tmp, "--auto-boundary", "--auto-boundary-distance", "10",
+                                  "--rerun-from", "odm_georeferencing", "project"])
+            args.project_path = project
+            outputs = {"tree": types.ODM_Tree(project), "reconstruction": _FakeReconstruction()}
+            _write_reconstruction(outputs["tree"].opensfm_reconstruction, [(0, 0, 50), (50, 0, 50), (0, 50, 50)], [])
+            _write_ply(outputs["tree"].filtered_point_cloud, [(0, 0, 0)])
+            with mock.patch.object(point_cloud, "filter") as run_filter:
+                ODMFilterPoints("odm_filterpoints", args).process(args, outputs)
+            run_filter.assert_not_called()
+            eastings = [p[0] for p in outputs["boundary"]]
+            self.assertAlmostEqual(min(eastings), 499990, delta=0.1)
+            self.assertAlmostEqual(max(eastings), 500060, delta=0.1)
+
+
 class TestFilterPointsOutlierLimit(unittest.TestCase):
     def setUp(self):
         self._saved_args = config.args

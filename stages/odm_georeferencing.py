@@ -33,6 +33,7 @@ class ODMGeoreferencingStage(types.ODM_Stage):
               "odm_georeferencing/pc_classify_done.txt",
               "opensfm/stats/codem",
               "entwine_pointcloud", "entwine_pointcloud-tmp"]
+    needs = {"odm_filterpoints/point_cloud.ply": "odm_filterpoints"}
 
     def discard(self):
         # The alignment moves the textured models, so give back the originals

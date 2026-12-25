@@ -11,6 +11,8 @@ from modules.objpacker import obj_pack
 
 class ODMMvsTexStage(types.ODM_Stage):
     writes = ["odm_texturing", "odm_texturing_25d"]
+    needs = {"opensfm/undistorted/images": "opensfm",
+             "odm_meshing/*.ply": "odm_meshing"}
 
     def process(self, args, outputs):
         tree = outputs['tree']

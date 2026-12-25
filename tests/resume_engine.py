@@ -24,7 +24,7 @@ import traceback
 import piexif
 from PIL import Image
 
-from modules import config, gsd, multispectral, osfm, system, types
+from modules import config, gsd, multispectral, osfm, point_cloud, system, types
 from modules.journal import write_atomic
 import stages.odm_app as odm_app
 
@@ -106,6 +106,18 @@ def two_bands():
     multispectral.compute_band_maps = band_maps
     multispectral.compute_band_alignment = lambda *args, **kwargs: {
         "Red": lambda photo, image: "%s aligned as %s" % (image, photo.band_name)}
+
+
+def relative_image_list():
+    """Leave the path of the project out of the list of images, for a project that is copied"""
+    setup = osfm.OSFMContext.setup
+
+    def relative_setup(octx, *args, **kwargs):
+        setup(octx, *args, **kwargs)
+        path = octx.path("image_list.txt")
+        write_atomic(path, "".join("images/%s\n" % os.path.basename(line) for line in read(path).split("\n") if line))
+
+    osfm.OSFMContext.setup = relative_setup
 
 
 def masks_and_frames():
@@ -289,6 +301,8 @@ class Fakes:
         os.sync = lambda: None
 
         system.run = self.run
+        point_cloud.filter = self.filter_points
+        point_cloud.ply_info = lambda path: {"vertex_count": 1}
         gsd.image_max_size = lambda *args, **kwargs: 1000
         osfm.undistort.run_dataset = self.undistort
         osfm.tools.load_reconstruction_shots = lambda meta_data: meta_data.get_submodel_paths()
@@ -428,6 +442,11 @@ class Fakes:
 
     # Later stages
 
+    def filter_points(self, source, target, stats, **kwargs):
+        submodel = re.search(r"submodel_\d+(?=/odm_filterpoints)", target)
+        self.worked("odm_filterpoints" + (":" + submodel.group(0) if submodel else ""))
+        self.write(target, "odm_filterpoints(%s)" % digest(read(source)))
+
     def later_stages(self):
         fakes = self
 
@@ -477,14 +496,6 @@ class Fakes:
                 self.boundary = outputs.get("boundary") if args.crop == 0 else None
                 super().process(args, outputs)
 
-        class FilterPoints(make(odm_app.ODMFilterPoints,
-                                lambda args: ["opensfm/reconstruction.ply" if args.fast_orthophoto else cloud],
-                                [filtered])):
-            def process(self, args, outputs):
-                if not self.exists(args.project_path) or self.rerun():
-                    self.compute_boundary(args, outputs)
-                super().process(args, outputs)
-
         class Texturing(make(odm_app.ODMMvsTexStage,
                              always("odm_meshing/odm_mesh.ply", "opensfm/undistorted/reconstruction.nvm"), [obj])):
             def write(self, folder, content):
@@ -522,7 +533,6 @@ class Fakes:
             "ODMOpenMVSStage": make(odm_app.ODMOpenMVSStage, always("opensfm/undistorted/reconstruction.json"),
                                     [cloud, "opensfm/undistorted/openmvs/scene_dense.mvs",
                                      "opensfm/undistorted/openmvs/depthmaps/depth0000.dmap"]),
-            "ODMFilterPoints": FilterPoints,
             "ODMeshingStage": make(odm_app.ODMeshingStage, always(filtered),
                                    ["odm_meshing/odm_mesh.ply", "odm_meshing/odm_25dmesh.ply"]),
             "ODMMvsTexStage": Texturing,

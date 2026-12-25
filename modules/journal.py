@@ -13,6 +13,7 @@ import json
 import os
 import shutil
 import threading
+import time
 
 from modules import log
 from modules.arghelpers import args_to_dict
@@ -61,6 +62,11 @@ def remove_all(root, patterns):
             remove(path)
 
 
+def exists_any(root, patterns):
+    """Does anything below root match one of the glob patterns?"""
+    return any(glob.glob(os.path.join(glob.escape(root), pattern)) for pattern in patterns)
+
+
 def fingerprint(root):
     """Hash of the name, size and time of every file of a project"""
     entries = []
@@ -91,6 +97,10 @@ class RunJournal:
         # one was stopped or because the options ask for it
         self.discards = False
 
+        # Seconds that earlier starts spent on what this run keeps, by stage
+        self.earlier_seconds = {}
+        self.began = None
+
     def _empty(self):
         return {
             "options": None,     # options of the run, as given
@@ -102,6 +112,7 @@ class RunJournal:
             "steps_of": None,    # stage that the finished steps belong to
             "steps": [],
             "split_input": None, # what a split job put in the opensfm folder
+            "seconds": {},       # time that the finished stages and steps took, by stage
         }
 
     def _load(self):
@@ -169,6 +180,8 @@ class RunJournal:
                 state["steps_of"] = owner
                 state["steps"] = self.previous["steps"]
             state["finished"] = [s for s in self.previous["finished"] if s not in stale and s not in rerun]
+            state["seconds"] = {s: t for s, t in self.previous["seconds"].items()
+                                if s in state["finished"] or (s == state["steps_of"] and state["steps"])}
             split_input = self.previous["split_input"]
         elif os.path.isfile(os.path.join(self.project_path, "options.json")):
             state["before"] = fingerprint(self.project_path)
@@ -180,6 +193,22 @@ class RunJournal:
         # A rerun of opensfm deletes its folder with all that is in it
         state["split_input"] = None if "opensfm" in rerun else split_input
         self.state = state
+        self.earlier_seconds = dict(state["seconds"])
+        self._save()
+
+    def take_as_finished(self, stages):
+        """Record stages that an earlier run finished, for a project without a journal"""
+        self.state["finished"] = self._ordered(set(self.state["finished"]) | set(stages))
+        self._save()
+
+    def add_stale(self, stages):
+        """Record more stages whose results have to be deleted, before discarded()"""
+        self.discards = True
+        self.state["stale"] = self._ordered(set(self.state["stale"]) | set(stages))
+        self.state["finished"] = [s for s in self.state["finished"] if s not in stages]
+        for stage in stages:
+            self.state["seconds"].pop(stage, None)
+            self.earlier_seconds.pop(stage, None)
         self._save()
 
     def invalidate(self, split_input):
@@ -202,11 +231,16 @@ class RunJournal:
             if has_steps and self.state["steps_of"] != stage:
                 self.state["steps_of"] = stage
                 self.state["steps"] = []
+            self.began = time.monotonic()
             self._save()
+
+    def _count_time(self, stage):
+        self.state["seconds"][stage] = self.earlier_seconds.get(stage, 0) + time.monotonic() - self.began
 
     def finish(self, stage):
         with self.lock:
             sync()
+            self._count_time(stage)
             self.state["stage"] = None
             if stage not in self.state["finished"]:
                 self.state["finished"].append(stage)
@@ -225,6 +259,7 @@ class RunJournal:
         with self.lock:
             sync()
             self.state["steps"] += [s for s in steps if s not in self.state["steps"]]
+            self._count_time(self.state["steps_of"])
             self._save()
 
     def keep_steps(self, keep):

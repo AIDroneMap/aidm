@@ -330,6 +330,20 @@ class TestResume(EngineTest):
         self.assertNotIn("odm_filterpoints", engine.work)
         self.assertSameTree(project, self.tree(reference))
 
+    def test_automatic_boundary_in_a_start_from_the_georeferencing(self):
+        bounds = "odm_georeferencing/odm_georeferenced_model.bounds.geojson"
+        options = ["--auto-boundary", "--auto-boundary-distance", "10"]
+        reference = self.project()
+        self.start(self.Engine(reference), *options, "--crop", "0")
+
+        project = self.project()
+        engine = self.Engine(project)
+        self.start(engine, *options)
+        self.assertNotIn(bounds, self.tree(project))
+        self.start(engine, *options, "--crop", "0")
+        self.assertEqual(engine.work[0], "odm_georeferencing")
+        self.assertEqual(self.tree(project).get(bounds), self.tree(reference)[bounds])
+
     def assertCopied(self, copies, project):
         results = {k: v for k, v in self.tree(project).items()
                    if k.split(os.sep)[0] in get_processing_results_paths()}
@@ -353,6 +367,39 @@ class TestResume(EngineTest):
         self.start(engine, "--copy-to", copies, "--feature-type", "orb")
         self.assertCopied(copies, project)
         self.assertNotEqual(self.tree(copies), old)
+
+    def test_copies_after_end_with(self):
+        for change, stage in [("--feature-type orb", "opensfm"), ("--mesh-size 1000", "odm_report")]:
+            with self.subTest(change=change, end_with=stage):
+                project = self.project()
+                copies = project + "-copies"
+                options = ["--copy-to", copies]
+                engine = self.Engine(project)
+                self.start(engine, *options)
+                old = self.tree(copies)
+                options += change.split()
+                self.start(engine, *options, "--end-with", stage)
+                self.assertEqual(differences(self.tree(copies), old), {})
+                if stage == "odm_report":
+                    # The stand-in for a mesh does not depend on the option
+                    for folder, _, names in os.walk(os.path.join(project, "odm_texturing")):
+                        for name in names:
+                            with open(os.path.join(folder, name), "a") as f:
+                                f.write("new")
+                self.start(engine, *options)
+                self.assertCopied(copies, project)
+
+    def test_copies_that_are_the_same_stay(self):
+        project = self.project()
+        copies = project + "-copies"
+        engine = self.Engine(project)
+        self.start(engine, "--copy-to", copies)
+
+        def inodes():
+            return {f: os.stat(os.path.join(copies, f)).st_ino for f in self.tree(copies)}
+        before = inodes()
+        self.start(engine, "--copy-to", copies)
+        self.assertEqual(inodes(), before)
 
     def test_kill_while_the_results_are_copied(self):
         source = self.project()
@@ -512,6 +559,99 @@ class TestResume(EngineTest):
             self.start(engine, "--mesh-size", "1000", rerun, "odm_meshing", "--end-with", "odm_meshing")
             self.assertEqual(engine.work, ["odm_meshing"])
             self.assertEqual(set(self.tree(project)), set(files))
+
+    def test_disk_space_option_on_a_finished_project(self):
+        for more in [[], ["--fast-orthophoto"], ["--auto-boundary", "--auto-boundary-distance", "10"]]:
+            with self.subTest(options=more):
+                project = self.project()
+                engine = self.Engine(project)
+                self.start(engine, "--optimize-disk-space", *more)
+                files = self.tree(project)
+                # The second of these starts no longer has the option
+                for options in [["--optimize-disk-space"], [], []]:
+                    self.start(engine, *options, *more)
+                    self.assertEqual(engine.work, [])
+                    self.assertSameTree(project, files)
+
+    def test_changed_option_after_the_disk_space_option(self):
+        for option, first in [
+            (["--pc-filter", "1"], "detect_features"),
+            (["--pc-sample", "1"], "detect_features"),
+            (["--fast-orthophoto"], "detect_features"),
+            (["--mesh-size", "1000"], "detect_features"),
+            (["--texturing-single-material"], "detect_features"),
+            (["--crop", "1"], "detect_features"),
+            (["--dem-resolution", "1"], "odm_dem"),
+        ]:
+            with self.subTest(option=option):
+                reference = self.project()
+                self.start(self.Engine(reference), "--optimize-disk-space", *option)
+                expected = self.tree(reference)
+
+                project = self.project()
+                engine = self.Engine(project)
+                self.start(engine, "--optimize-disk-space")
+                self.start(engine, "--optimize-disk-space", *option)
+                self.assertEqual(engine.work[0], first)
+                self.assertSameTree(project, expected)
+
+                project = self.project()
+                engine = self.Engine(project, fail_at="odm_orthophoto")
+                self.assertNotEqual(engine.start("--optimize-disk-space"), 0)
+                engine.fail_at = None
+                self.start(engine, "--optimize-disk-space", *option)
+                self.assertEqual(engine.work[0], first)
+                self.assertSameTree(project, expected)
+
+    def test_kill_with_a_changed_option_after_the_disk_space_option(self):
+        from resume_engine import relative_image_list
+        source = self.project()
+        self.start(self.Engine(source, before_start=relative_image_list), "--optimize-disk-space")
+        self.kill_everywhere("--optimize-disk-space", "--mesh-size", "1000", source=source, step=3,
+                             before_start=relative_image_list)
+
+    def test_end_with_and_the_disk_space_option(self):
+        reference = self.project()
+        engine = self.Engine(reference)
+        self.start(engine, "--optimize-disk-space")
+        everything, expected = engine.work, self.tree(reference)
+        for stage in config.processopts[config.processopts.index("opensfm"):-1]:
+            with self.subTest(end_with=stage):
+                project = self.project()
+                engine = self.Engine(project)
+                self.start(engine, "--optimize-disk-space", "--end-with", stage)
+                done = engine.work
+                self.start(engine, "--optimize-disk-space")
+                self.assertEqual(done + engine.work, everything)
+                self.assertSameTree(project, expected)
+
+    def test_rerun_after_the_disk_space_option(self):
+        project = self.project()
+        engine = self.Engine(project)
+        self.start(engine, "--optimize-disk-space")
+        everything, files = engine.work, set(self.tree(project))
+        meshing = everything.index("odm_meshing")
+
+        self.start(engine, "--optimize-disk-space", "--rerun", "odm_dem")
+        self.assertEqual(engine.work, ["odm_dem"])
+        self.start(engine, "--optimize-disk-space", "--rerun-from", "odm_meshing")
+        self.assertEqual(engine.work, everything)
+        # The results of the other stages stay
+        self.start(engine, "--optimize-disk-space", "--rerun", "odm_meshing")
+        self.assertEqual(engine.work, everything[:meshing + 1])
+        self.assertLessEqual(files, set(self.tree(project)))
+
+    def test_report_after_the_disk_space_option(self):
+        reference = self.project()
+        engine = self.Engine(reference)
+        self.start(engine, "--optimize-disk-space")
+
+        project = self.project()
+        again = self.Engine(project)
+        self.start(again, "--optimize-disk-space", "--skip-report")
+        self.start(again, "--optimize-disk-space")
+        self.assertEqual(again.work, engine.work)
+        self.assertSameTree(project, self.tree(reference))
 
     def test_rerun_keeps_its_meaning(self):
         project = self.project()
@@ -905,6 +1045,39 @@ class TestJournal(unittest.TestCase):
         journal = RunJournal(self.tmp, config.processopts)
         journal.start(config.config(["--project-path", self.tmp, "project"]))
         self.assertEqual(journal.stale, config.processopts)
+
+    def test_time_of_the_results_that_a_start_takes_over(self):
+        args = config.config(["--project-path", self.tmp, "project"])
+
+        def start():
+            journal = RunJournal(self.tmp, config.processopts)
+            journal.start(args)
+            return journal
+
+        with mock.patch("modules.journal.time.monotonic") as clock:
+            clock.return_value = 0
+            journal = start()
+            self.assertEqual(journal.earlier_seconds, {})
+            journal.begin("dataset")
+            clock.return_value = 10
+            journal.finish("dataset")
+            journal.begin("opensfm", has_steps=True)
+            clock.return_value = 40
+            journal.finish_step("features")
+            # Stopped here: what follows the last step is lost
+            clock.return_value = 100
+            journal = start()
+            self.assertEqual(journal.earlier_seconds, {"dataset": 10, "opensfm": 30})
+            journal.discarded()
+            journal.begin("opensfm", has_steps=True)
+            clock.return_value = 105
+            journal.finish("opensfm")
+            journal.begin("openmvs")
+            clock.return_value = 200
+            journal = start()
+            self.assertEqual(journal.earlier_seconds, {"dataset": 10, "opensfm": 35})
+            journal.add_stale(["opensfm"])
+            self.assertEqual(journal.earlier_seconds, {"dataset": 10})
 
     def test_no_cluster_token_in_the_journal(self):
         args = config.config(["--project-path", self.tmp, "project"])

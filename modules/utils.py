@@ -1,3 +1,4 @@
+import filecmp
 import os, shutil
 import numpy as np
 import json
@@ -9,6 +10,7 @@ from modules import log
 from modules.photo import find_largest_photo_dims, find_mean_utc_time
 from osgeo import gdal
 from modules.arghelpers import double_quote
+from modules.journal import VOLATILE
 
 class NumpyEncoder(json.JSONEncoder):
     def default(self, obj):
@@ -79,7 +81,26 @@ def get_processing_results_paths():
         "log.json",
     ]
 
+def is_copy(path, copy):
+    """Does copy hold what path holds? In a folder, the size and the time of each file tell."""
+    if os.path.isfile(path):
+        return os.path.isfile(copy) and filecmp.cmp(path, copy, shallow=False)
+
+    def files(root):
+        return {os.path.relpath(os.path.join(folder, name), root): os.stat(os.path.join(folder, name))
+                for folder, _, names in os.walk(root) for name in names}
+    # Every start writes the volatile files
+    parent = os.path.dirname(path)
+    ours, theirs = [{f: (stat.st_size, stat.st_mtime_ns) for f, stat in files(root).items()
+                     if os.path.relpath(os.path.join(path, f), parent) not in VOLATILE} for root in [path, copy]]
+    return ours == theirs
+
 def copy_paths(paths, destination, rerun):
+    """
+    Copy files and folders into the folder destination. A copy that is there
+    stays if it still holds the same.
+    :param rerun True to replace every copy, and to delete those whose original is gone
+    """
     if not os.path.isdir(destination):
         os.makedirs(destination)
 
@@ -87,7 +108,7 @@ def copy_paths(paths, destination, rerun):
         basename = os.path.basename(p)
         dst_path = os.path.join(destination, basename)
 
-        if rerun:
+        if rerun or (os.path.exists(p) and os.path.exists(dst_path) and not is_copy(p, dst_path)):
             try:
                 if os.path.isfile(dst_path) or os.path.islink(dst_path):
                     os.remove(dst_path)

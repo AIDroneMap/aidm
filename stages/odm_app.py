@@ -5,6 +5,9 @@ from modules import types
 from modules import io
 from modules import system
 from modules import log
+from modules.arghelpers import has_explicit_rerun
+from modules.journal import exists_any
+from modules.osfm import OSFMContext
 
 from stages.dataset import ODMLoadDatasetStage
 from stages.run_opensfm import ODMOpenSfMStage
@@ -86,6 +89,49 @@ class ODMApp:
             .connect(report) \
             .connect(postprocess)
                 
+    def make_deleted_files_again(self):
+        """
+        Tell the files that --optimize-disk-space deleted from missing results.
+        The stages from opensfm to odm_georeferencing pass such files on. When
+        all of them are finished, none is missing. When one has to run again
+        and its input is gone, all of them run again.
+        """
+        opensfm = next(s for s in self.stages if s.name == "opensfm")
+        octx = OSFMContext(opensfm.path("opensfm"))
+        if self.journal is None or not io.file_exists(octx.recon_file()) or io.file_exists(octx.path("tracks.csv")) or \
+           opensfm.rerun() or opensfm.name in self.journal.stale:
+            return
+
+        chain = [opensfm]
+        while chain[-1].name != "odm_georeferencing":
+            chain.append(chain[-1].next_stage)
+
+        # The journal of a run that ended well is gone
+        if self.journal.previous is None and io.file_exists(opensfm.path("options.json")):
+            self.journal.take_as_finished([s.name for s in chain if s.name not in self.journal.stale and
+                                           not s.rerun() and (s is opensfm or s.has_results())])
+
+        # Only a split job can make again what it put in a submodel
+        if self.journal.split_input is not None:
+            return
+
+        names = [s.name for s in self.stages]
+        end = names.index(opensfm.args.rerun or opensfm.args.end_with)
+        again = [s for s in chain if names.index(s.name) <= end and not s.is_finished()]
+        maker_runs = {s.name for s in again}
+        missing = [s.name for s in again for pattern, maker in s.needs.items()
+                   if maker not in maker_runs and not exists_any(s.args.project_path, [pattern])]
+        if not missing and opensfm not in again:
+            return
+
+        log.WARNING("The %s stage needs files that --optimize-disk-space deleted. All stages from opensfm on run again" %
+                    (missing + [opensfm.name])[0])
+        stale = names[names.index(opensfm.name):]
+        if has_explicit_rerun(opensfm.args):
+            # Leave the results that the user did not ask for
+            stale = [n for n in stale if names.index(n) < names.index(opensfm.args.rerun or opensfm.args.rerun_from[0])]
+        self.journal.add_stale(stale)
+
     def discard_stale(self):
         """
         Deletes what the last run left unfinished, and everything made from it
@@ -101,6 +147,7 @@ class ODMApp:
 
     def execute(self):
         try:
+            self.make_deleted_files_again()
             self.discard_stale()
             self.first_stage.run()
             log.logger.log_json_success()

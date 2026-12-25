@@ -11,6 +11,7 @@ import rasterio
 from rasterio.transform import from_origin
 
 from modules import config, system, types
+from modules.journal import RunJournal
 from stages.odm_report import ODMReport
 
 
@@ -99,8 +100,9 @@ class TestODMReportDemPreview(unittest.TestCase):
         write_dem(self.dsm_file)
         write_dem(self.dtm_file)
 
-    def run_report(self, fake_run):
+    def run_report(self, fake_run, journal=None):
         stage = ODMReport("odm_report", self.args, progress=90.0)
+        stage.journal = journal
         outputs = {
             "tree": self.tree,
             "reconstruction": FakeReconstruction(),
@@ -160,6 +162,14 @@ class TestODMReportDemPreview(unittest.TestCase):
             raise AssertionError("Unexpected command: %s" % cmd)
 
         return fake_run
+
+    def test_processing_time_includes_the_starts_before_a_stop(self):
+        journal = RunJournal(self.project, config.processopts)
+        journal.earlier_seconds = {"opensfm": 3000, "openmvs": 600}
+        self.run_report(self.make_fake_run([]), journal)
+        with open(os.path.join(self.tree.odm_report, "stats.json")) as f:
+            statistics = json.load(f)["odm_processing_statistics"]
+        self.assertAlmostEqual(statistics["total_time"], 3600, delta=60)
 
     def test_successful_previews_keep_only_their_statistics(self):
         self.run_report(self.make_fake_run([]))

@@ -15,17 +15,25 @@ OUTLIER_DISTANCE_MIN_METERS = 200.0
 class ODMFilterPoints(types.ODM_Stage):
     writes = ["odm_filterpoints"]
 
+    @property
+    def needs(self):
+        if self.args.fast_orthophoto:
+            return {"opensfm/reconstruction.ply": "opensfm"}
+        return {"opensfm/undistorted/openmvs/scene_dense_dense_filtered.ply": "openmvs"}
+
     def process(self, args, outputs):
         tree = outputs['tree']
         reconstruction = outputs['reconstruction']
 
         if not os.path.exists(tree.odm_filterpoints): system.mkdir_p(tree.odm_filterpoints)
 
+        # The georeferencing stage takes its cropping area from this boundary,
+        # also when it runs again and this stage does not
+        self.compute_boundary(args, outputs)
+
         # check if reconstruction was done before
         if not io.file_exists(tree.filtered_point_cloud) or self.rerun():
             inputPointCloud = self.input_point_cloud(args, tree)
-
-            self.compute_boundary(args, outputs)
 
             filter_boundary = boundary_offset(outputs.get('boundary'), reconstruction.get_proj_offset())
             limit_distance = None
@@ -62,7 +70,6 @@ class ODMFilterPoints(types.ODM_Stage):
                             tree.filtered_point_cloud)
 
     def pass_over(self, args, outputs):
-        # The georeferencing stage takes its cropping area from this boundary
         self.compute_boundary(args, outputs)
 
     def compute_boundary(self, args, outputs):
