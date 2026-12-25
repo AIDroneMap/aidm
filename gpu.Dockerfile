@@ -8,8 +8,8 @@
 # sets SOURCE_DATE_EPOCH to the commit time, and BuildKit includes it in
 # the cache key of WORKDIR, so a WORKDIR before the build would rebuild
 # the dependencies on every commit.
-# The final stage copies /code and /usr/local as before, so the image gets
-# the same files. Keep Dockerfile in the same order.
+# The final stage copies /code and the Python packages, never the CUDA
+# development toolkit of the builder. Keep Dockerfile in the same order.
 
 # Base images are pinned by the digest of their multi-arch index; the tag
 # is kept for readers. Moving a base is its own pull request (AGENTS.md).
@@ -65,12 +65,16 @@ WORKDIR /code
 # Copy everything we built from the builder
 COPY --from=builder /code /code
 
-# Copy the Python libraries installed via pip from the builder
-COPY --from=builder /usr/local /usr/local
+# Copy the Python packages and their commands, installed via pip, from the
+# builder. Do not copy all of /usr/local: in the builder it also holds the
+# CUDA development toolkit, which only a compiler uses. The CUDA runtime
+# libraries come with the base of this stage.
+COPY --from=builder /usr/local/lib/python3.12 /usr/local/lib/python3.12
+COPY --from=builder /usr/local/bin /usr/local/bin
 
 # A refresh that fails here is tried again by installpackages.
 RUN apt-get update -y; \
-    bash configure.sh installpackages "GPU image packages" ffmpeg libtbbmalloc2
+    bash configure.sh installpackages "GPU image packages" libtbbmalloc2
 
 # OpenMVS is linked against libcuda.so.1, the NVIDIA driver library. The
 # NVIDIA Container Toolkit mounts it into the container when docker runs with
@@ -78,28 +82,38 @@ RUN apt-get update -y; \
 # Install the CUDA stub library as a fallback, in a directory that ldconfig
 # lists after the system directories: the real driver wins when it is
 # mounted, and the image still processes on the CPU when it is not.
-RUN mkdir -p /usr/local/lib/aidm-cuda-stub \
-  && cp /usr/local/cuda/lib64/stubs/libcuda.so /usr/local/lib/aidm-cuda-stub/libcuda.so.1 \
-  && echo /usr/local/lib/aidm-cuda-stub > /etc/ld.so.conf.d/zz-aidm-cuda-stub.conf \
+# The stub is the one file of the development toolkit that this image keeps.
+COPY --from=builder /usr/local/cuda/lib64/stubs/libcuda.so /usr/local/lib/aidm-cuda-stub/libcuda.so.1
+RUN echo /usr/local/lib/aidm-cuda-stub > /etc/ld.so.conf.d/zz-aidm-cuda-stub.conf \
   && ldconfig
 
 # Install shared libraries that we depend on via APT, but *not*
 # the -dev packages to save space!
 # Also check the float textures of the texrecon just built, run a smoke test
-# on AIDM and OpenSfM, and check that OpenMVS can find all its shared
-# libraries without a GPU. Then check that only the
-# GPU wheel of ONNX Runtime is installed, that it offers the CUDA provider,
-# and that the CUDA provider finds all its shared libraries, cuDNN included.
+# on AIDM and OpenSfM, and check the dual cameras of the OpenSfM just built.
+# Then check, without a GPU:
+# - only the GPU wheel of ONNX Runtime is installed, and it offers the CUDA
+#   provider;
+# - every program of the SuperBuild and every Python library finds its shared
+#   libraries, cuDNN included. ldd reads neither the libraries of a wheel
+#   (*.libs), which resolve through the module that loads them, nor the
+#   TensorRT provider, which the engine never loads;
+# - the CUDA development toolkit is not in the image: no compiler, no header
+#   and no static library. The wheel of numpy ships two static libraries of
+#   its own.
 RUN bash configure.sh installruntimedeps \
   && apt-get clean \
   && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/* \
   && AIDM_TEST_TEXRECON=1 python3 -m unittest tests/test_texrecon_float_range.py \
   && bash run.sh --help \
   && bash -c "eval $(python3 /code/modules/context.py) && python3 -c 'from opensfm import io, pymap' && AIDM_REQUIRE_OPENSFM_DUAL=1 python3 -m unittest tests/test_opensfm_dual.py" \
-  && ! ldd /code/SuperBuild/install/bin/OpenMVS/DensifyPointCloud | grep "not found" \
   && python3 -c "import importlib.metadata as m, onnxruntime as o; names = {(d.metadata['Name'] or '').lower().replace('_', '-') for d in m.distributions()}; assert 'onnxruntime' not in names, 'CPU wheel installed'; assert 'onnxruntime-gpu' in names, 'GPU wheel missing'; assert 'CUDAExecutionProvider' in o.get_available_providers()" \
   && test -f /usr/local/lib/python3.12/dist-packages/onnxruntime/capi/libonnxruntime_providers_cuda.so \
-  && ! ldd /usr/local/lib/python3.12/dist-packages/onnxruntime/capi/libonnxruntime_providers_cuda.so | grep "not found"
+  && test -f /code/SuperBuild/install/bin/OpenMVS/DensifyPointCloud \
+  && ! find /code/SuperBuild/install /usr/local/lib/python3.12 -type f \( -name "*.so*" -o -perm -u+x \) \
+       ! -path "*.libs/*" ! -name libonnxruntime_providers_tensorrt.so -exec ldd {} + 2>/dev/null \
+     | awk '/:$/ {file = $1} /not found/ {print file, $0}' | grep . \
+  && ! find / -xdev \( -name "*.a" -o -name nvcc -o -name cuda.h \) ! -path "*/dist-packages/*" | grep .
 
 # Entry point
 ENTRYPOINT ["python3", "/code/run.py"]
