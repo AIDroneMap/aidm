@@ -480,6 +480,10 @@ class ODM_Stage:
         """
         return self.journal is not None and self.journal.is_finished(self.name)
 
+    def has_results(self):
+        """Is there anything in the project that this stage wrote?"""
+        return journal.exists_any(self.args.project_path, self.writes)
+
     def discard(self):
         """
         Delete everything the stage wrote. A stop in the middle is harmless,

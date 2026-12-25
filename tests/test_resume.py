@@ -159,6 +159,14 @@ class TestResume(EngineTest):
     def test_kill_at_any_moment_of_a_split_job_optimize_disk_space(self):
         self.kill_everywhere("--split", "3", "--optimize-disk-space", step=5)
 
+    def test_finished_submodel_starts_again_after_the_disk_space_option(self):
+        source = self.submodel_on_another_machine()
+        engine = self.Engine(source)
+        self.start(engine, "--skip-report", "--optimize-disk-space")
+        expected = self.tree(source)
+        self.start(engine, "--skip-report", "--optimize-disk-space")
+        self.assertSameTree(source, expected)
+
     def test_kill_at_any_moment_of_a_split_job_rolling_shutter(self):
         self.kill_everywhere("--split", "3", "--rolling-shutter", step=7, no_repeat=False)
 
