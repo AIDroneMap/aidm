@@ -172,6 +172,7 @@ XMP_NAMESPACES = (
     'xmlns:drone-dji="http://www.dji.com/drone-dji/1.0/" '
     'xmlns:Camera="http://pix4d.com/camera/1.0/" '
     'xmlns:drone-skydio="https://www.skydio.com/drone-skydio/1.0/" '
+    'xmlns:drone-parrot="http://www.parrot.com/drone-parrot/1.0/" '
     'xmlns:tiff="http://ns.adobe.com/tiff/1.0/" '
     'xmlns:aux="http://ns.adobe.com/exif/1.0/aux/"'
 )
@@ -816,6 +817,51 @@ class TestCameraAngles(unittest.TestCase):
                            (90, 'nan', 0), (None, None, None)):
                 with self.subTest(form=form, angles=angles):
                     photo = self.skydio(*angles, form)
+                    self.assertEqual((photo.yaw, photo.pitch, photo.roll), (None, None, None))
+                    self.assertFalse(photo.has_opk())
+                    self.assertEqual((photo.latitude, photo.longitude), PLACES[0])
+
+    def parrot(self, yaw, pitch, roll, form='elements', other={}, place=PLACES[0]):
+        # The aircraft leans and points elsewhere than its camera
+        values = {'DroneYawDegree': 200, 'DronePitchDegree': 7, 'DroneRollDegree': -5,
+                  'CameraYawDegree': yaw, 'CameraPitchDegree': pitch, 'CameraRollDegree': roll}
+        tags = {'drone-parrot:' + name: value for name, value in values.items() if value is not None}
+        gps = {piexif.GPSIFD.GPSLatitudeRef: b'N', piexif.GPSIFD.GPSLatitude: ((int(place[0]), 1), (0, 1), (0, 1)),
+               piexif.GPSIFD.GPSLongitudeRef: b'E', piexif.GPSIFD.GPSLongitude: ((int(place[1]), 1), (0, 1), (0, 1))}
+        xmp = build_xmp_packet((other, tags) if form == 'elements' else ({**other, **tags}, {}))
+        return load_photo(self.tmpdir.name, 'parrot.jpg', xmp, make_exif('Parrot', 'Anafi', gps))
+
+    def test_parrot_camera_angles(self):
+        for form in ('elements', 'attributes'):
+            for yaw, direction in ((0, NORTH), (90, EAST), (180, SOUTH), (-90, WEST)):
+                with self.subTest(form=form, yaw=yaw):
+                    photo = self.parrot(yaw, -45, 0, form)
+                    self.assertEqual((photo.yaw, photo.pitch, photo.roll), (yaw, 45, 0))
+                    self.check(photo, tilted(direction, 45))
+                    self.check(self.parrot(yaw, -90, 0, form), DOWN, direction)
+                    self.assertNotIn('opk', self.parrot(yaw, 6, 0, form).to_opensfm_exif())
+
+    def test_parrot_angles_equal_the_camera_tags(self):
+        # The two sets of angles that one photo of a Parrot Anafi carries
+        camera = self.camera(165.758133, 71.465734, 0.004861)
+        for form in ('elements', 'attributes'):
+            photo = self.parrot(165.758133, -18.534266, 0.004861, form)
+            for angle in ('omega', 'phi', 'kappa'):
+                with self.subTest(form=form, angle=angle):
+                    self.assertAlmostEqual(getattr(photo, angle), getattr(camera, angle), delta=0.02)
+
+    def test_camera_tags_win_over_the_parrot_angles(self):
+        # A Parrot Sequoia writes the Camera tags
+        photo = self.parrot(180, -80, 90, other={'Camera:Yaw': 90, 'Camera:Pitch': 45, 'Camera:Roll': 0})
+        self.assertEqual((photo.yaw, photo.pitch, photo.roll), (90, 45, 0))
+        self.check(photo, tilted(EAST, 45))
+
+    def test_unusable_parrot_angles_give_no_angles(self):
+        for form in ('elements', 'attributes'):
+            for angles in ((None, -45, 0), (90, None, 0), (90, -45, None), (90, '', 0), (90, 'unknown', 0),
+                           (90, 'nan', 0), (None, None, None)):
+                with self.subTest(form=form, angles=angles):
+                    photo = self.parrot(*angles, form)
                     self.assertEqual((photo.yaw, photo.pitch, photo.roll), (None, None, None))
                     self.assertFalse(photo.has_opk())
                     self.assertEqual((photo.latitude, photo.longitude), PLACES[0])

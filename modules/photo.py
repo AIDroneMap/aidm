@@ -261,8 +261,8 @@ class ODM_Photo:
         self.yaw = None
         self.pitch = None
         self.roll = None
-        # True when the angles are those of a gimbal, as DJI and Skydio drones
-        # write them. The roll then turns the camera around its viewing axis,
+        # True when the angles are those of a gimbal, as DJI, Skydio and Parrot
+        # drones write them. The roll then turns the camera around its viewing axis,
         # clockwise seen from behind it, and leaves the viewing direction as it is
         self.gimbal_angles = False
         # OPK angles, computed from the camera angles and the position
@@ -642,10 +642,11 @@ class ODM_Photo:
                 self.read_gimbal_angles(merged_xtags)
             elif not self.has_ypr():
                 self.read_skydio_angles(merged_xtags)
+                self.read_parrot_angles(merged_xtags)
 
             # Normalize to the conventions of the camera angles in __init__
             if self.has_ypr():
-                # DJI and Skydio pitch: -90 --> nadir camera, 0 --> camera looks at the horizon
+                # DJI, Skydio and Parrot pitch: -90 --> nadir camera, 0 --> camera looks at the horizon
                 if self.gimbal_angles or self.camera_make.lower() in ['dji', 'hasselblad']:
                     self.pitch = 90 + self.pitch
 
@@ -714,7 +715,21 @@ class ODM_Photo:
         if not isinstance(orientation, dict):
             return
         orientation = normalize_xmp_tags(orientation)
-        values = [orientation.get('drone-skydio:' + name) for name in ('Yaw', 'Pitch', 'Roll')]
+        self.set_gimbal_angles([orientation.get('drone-skydio:' + name) for name in ('Yaw', 'Pitch', 'Roll')])
+
+    def read_parrot_angles(self, xtags):
+        """
+        Set yaw, pitch and roll from the camera angles of a Parrot drone.
+
+        They mean the same as the angles of a DJI gimbal. The Drone angles
+        next to them are those of the aircraft and say nothing about the camera.
+        """
+        names = ['drone-parrot:Camera%sDegree' % name for name in ('Yaw', 'Pitch', 'Roll')]
+        if any(name in xtags for name in names):
+            self.set_gimbal_angles([self.get_xmp_tag(xtags, name) for name in names])
+
+    def set_gimbal_angles(self, values):
+        """Set yaw, pitch and roll from tag values with the meaning of DJI gimbal angles, all three or none."""
         try:
             angles = [float(value) for value in values]
         except (TypeError, ValueError):
