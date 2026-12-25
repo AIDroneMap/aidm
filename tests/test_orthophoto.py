@@ -592,63 +592,38 @@ class TestReflectanceNoData(OrthophotoTestCase):
                               self.make_args(radiometric_calibration=cal), FakeReconstruction(photos))
                 self.assertEqual(band_nodata_lines(tif), [])
 
-    def test_generate_png_matches_unmarked_with_opaque_zero(self):
-        """Report-style PNG preview after marking matches unmarked output even with opaque zero pixels."""
+    def test_report_preview_on_marked_raster_shows_survey_and_keeps_transparency(self):
+        """Report preview on a marked raster shows the survey and keeps empty areas transparent."""
         data = synthetic_ms_float(256, 256, bands=5)
-        # Place an opaque zero reflectance sample alongside the positive [0.1, 0.9] gradient.
         for b in range(4):
             data[b, 32:224, 32:224] = np.linspace(0.1, 0.9, 192, dtype=np.float32)[None, :]
-            data[b, 100:110, 100:110] = 0.0
-        data[4, 100:110, 100:110] = 255.0
+            # Valid pixels with reflectance 0 inside the survey.
+            data[b, 100:116, 100:116] = 0.0
+        data[4, 100:116, 100:116] = 255.0
 
-        unmarked = self.path("report_unmarked.tif")
         marked = self.path("report_marked.tif")
-        write_ms_raster(unmarked, data)
         write_ms_raster(marked, data)
         self.assertTrue(orthophoto.set_nodata_value(marked, 0))
 
-        for label, outsize in (("full", None), ("preview", 128)):
-            with self.subTest(size=label):
-                png_unmarked = self.path("out_%s_unmarked.png" % label)
-                png_marked = self.path("out_%s_marked.png" % label)
-                orthophoto.generate_png(unmarked, png_unmarked, outsize=outsize)
-                orthophoto.generate_png(marked, png_marked, outsize=outsize)
-                self.assertEqual(sha256(png_marked), sha256(png_unmarked))
-                self.assertEqual(band_nodata_lines(marked), ["NoData Value=0"] * 5)
-                self.assertFalse(os.path.exists(marked + ".aux.xml"))
-
-        cog_data = synthetic_ms_float(1024, 1024, bands=5)
-        for b in range(4):
-            cog_data[b, 64:960, 64:960] = np.linspace(0.05, 0.85, 896, dtype=np.float32)[None, :]
-            # Odd pixel coordinate is omitted by NEAREST overviews, so exact
-            # min/max scaling diverges from GDAL's approximate preview scaling.
-            cog_data[b, 513, 513] = 10.0
-            cog_data[b, 400:410, 400:410] = 0.0
-        cog_data[4, 400:410, 400:410] = 255.0
-
-        cog_unmarked = self.path("report_cog_unmarked.tif")
-        cog_marked = self.path("report_cog_marked.tif")
-        write_ms_raster(cog_unmarked, cog_data)
-        write_ms_raster(cog_marked, cog_data)
-        recon = FakeReconstruction([FakePhoto(thermal=False)])
-        self.run_post(cog_unmarked, self.path("ct1"),
-                      self.make_args(radiometric_calibration="none", cog=True), recon)
-        self.run_post(cog_marked, self.path("ct2"),
-                      self.make_args(radiometric_calibration="camera", cog=True), recon)
-        ds = gdal.Open(cog_unmarked)
+        preview = self.path("ortho.png")
+        orthophoto.generate_png(marked, preview, outsize=128)
+        ds = gdal.Open(preview)
         try:
-            self.assertGreaterEqual(ds.GetRasterBand(1).GetOverviewCount(), 2)
-            _, approx_max = ds.GetRasterBand(1).ComputeRasterMinMax(1)
-            self.assertLess(approx_max, 1.0)
+            self.assertEqual(ds.RasterCount, 4)
+            rgba = ds.ReadAsArray()
         finally:
             ds = None
-        png_cog_unmarked = self.path("cog_preview_unmarked.png")
-        png_cog_marked = self.path("cog_preview_marked.png")
-        orthophoto.generate_png(cog_unmarked, png_cog_unmarked, outsize=128)
-        orthophoto.generate_png(cog_marked, png_cog_marked, outsize=128)
-        self.assertEqual(sha256(png_cog_marked), sha256(png_cog_unmarked))
-        self.assertEqual(band_nodata_lines(cog_marked), ["NoData Value=0"] * 5)
-        self.assertFalse(os.path.exists(cog_marked + ".aux.xml"))
+
+        alpha = rgba[3]
+        # Empty corners stay transparent.
+        self.assertEqual(int(alpha[0, 0]), 0)
+        self.assertEqual(int(alpha[-1, -1]), 0)
+        self.assertEqual(int(alpha[:12, :12].max()), 0)
+        # Survey pixels including valid reflectance 0 stay opaque and visible.
+        self.assertEqual(int(alpha[50:58, 50:58].min()), 255)
+        self.assertGreater(int(rgba[0, 16:112, 16:112].max()), 200)
+        self.assertEqual(int(rgba[0, 52:56, 52:56].max()), 0)
+        self.assertEqual(band_nodata_lines(marked), ["NoData Value=0"] * 5)
 
     def test_split_merge_crop_only_clears_and_restores_nodata(self):
         """A crop-only split merge matches the unmarked crop and keeps NoData Value=0."""

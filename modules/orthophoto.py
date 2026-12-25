@@ -31,31 +31,6 @@ def get_orthophoto_vars(args):
         'NUM_THREADS': args.max_concurrency
     }
 
-def _approximate_minmax_without_nodata(orthophoto_file, selected_bands):
-    """Compute GDAL's approximate (min, max) per band with nodata=0 hidden."""
-    with gdal.config_option("GDAL_PAM_ENABLED", "NO"):
-        src_ds = gdal.Open(orthophoto_file, gdal.GA_ReadOnly)
-        if src_ds is None:
-            raise RuntimeError("Cannot open %s to compute PNG scaling bounds: %s"
-                               % (orthophoto_file, gdal.GetLastErrorMsg()))
-        try:
-            vrt_ds = gdal.GetDriverByName("VRT").CreateCopy("", src_ds)
-            if vrt_ds is None:
-                raise RuntimeError("Cannot create in-memory VRT for %s: %s"
-                                   % (orthophoto_file, gdal.GetLastErrorMsg()))
-            try:
-                for idx in range(1, vrt_ds.RasterCount + 1):
-                    band = vrt_ds.GetRasterBand(idx)
-                    if band.GetNoDataValue() == 0:
-                        _check_gdal_error(band.DeleteNoDataValue(), "clear", orthophoto_file, idx)
-                return [vrt_ds.GetRasterBand(src_idx).ComputeRasterMinMax(1)
-                        for src_idx in selected_bands]
-            finally:
-                vrt_ds = None
-        finally:
-            src_ds = None
-
-
 def generate_png(orthophoto_file, output_file=None, outsize=None):
     if output_file is None:
         base, ext = os.path.splitext(orthophoto_file)
@@ -63,7 +38,6 @@ def generate_png(orthophoto_file, output_file=None, outsize=None):
     
     # See if we need to select top three bands
     params = []
-    scale_bands = []
 
     try:
         gtif = gdal.Open(orthophoto_file)
@@ -77,15 +51,11 @@ def generate_png(orthophoto_file, output_file=None, outsize=None):
             green = bands.get(gdal.GCI_GreenBand)
             blue = bands.get(gdal.GCI_BlueBand)
             if red is None or green is None or blue is None:
-                selected_bands = [1, 2, 3]
+                params.append("-b 1 -b 2 -b 3")
             else:
-                selected_bands = [red, green, blue]
-            params.append("-b %s -b %s -b %s" % tuple(selected_bands))
+                params.append("-b %s -b %s -b %s" % (red, green, blue))                
         elif gtif.RasterCount <= 2:
-            selected_bands = [1]
             params.append("-b 1")
-        else:
-            selected_bands = []
         
         alpha = bands.get(gdal.GCI_AlphaBand)
         if alpha is not None:
@@ -96,17 +66,7 @@ def generate_png(orthophoto_file, output_file=None, outsize=None):
         dtype = gtif.GetRasterBand(1).DataType
         if dtype != gdal.GDT_Byte:
             params.append("-ot Byte")
-            # Marked reflectance orthophotos set nodata=0, which causes
-            # gdal_translate to exclude valid zero pixels when auto-scaling.
-            # Match GDAL's approximate scaling bounds on an unmarked in-memory
-            # VRT so previews stay identical without modifying the file.
-            has_zero_nodata = _is_float_raster(gtif) and any(
-                gtif.GetRasterBand(idx).GetNoDataValue() == 0
-                for idx in range(1, gtif.RasterCount + 1)
-            )
-            if has_zero_nodata:
-                scale_bands = selected_bands
-            elif gtif.RasterCount >= 3:
+            if gtif.RasterCount >= 3:
                 params.append("-scale_1 -scale_2 -scale_3")
             elif gtif.RasterCount <= 2:
                 params.append("-scale_1")
@@ -114,14 +74,6 @@ def generate_png(orthophoto_file, output_file=None, outsize=None):
         gtif = None
     except Exception as e:
         log.WARNING("Cannot read orthophoto information for PNG generation: %s" % str(e))
-
-    if scale_bands:
-        bounds = _approximate_minmax_without_nodata(orthophoto_file, scale_bands)
-        for out_idx, (lo, hi) in enumerate(bounds, start=1):
-            if math.isfinite(lo) and math.isfinite(hi) and hi > lo:
-                params.append("-scale_%d %s %s 0 255" % (out_idx, repr(lo), repr(hi)))
-            else:
-                params.append("-scale_%d" % out_idx)
 
     if outsize is not None:
         params.append("-outsize %s 0" % outsize)
@@ -281,10 +233,9 @@ def clear_nodata_value(raster_path, value=0):
 def post_orthophoto_steps(args, bounds_file_path, orthophoto_file, orthophoto_tiles_dir, resolution, reconstruction, tree, embed_gcp_meta=False):
     mark_nodata = is_reflectance_job(args, reconstruction)
     # A merged orthophoto from a split job already carries nodata=0 from its
-    # feathered submodel inputs. Clear it before cropping, KMZ or tiles so
-    # their scaling and masks match an unmarked raster; generate_png matches
-    # GDAL's approximate scaling over an unmarked in-memory VRT.
-    if mark_nodata and (args.crop > 0 or args.boundary or args.orthophoto_kmz or args.tiles):
+    # feathered submodel inputs. Clear it before cropping, PNG, KMZ or tiles so
+    # their scaling and masks match an unmarked raster.
+    if mark_nodata and (args.crop > 0 or args.boundary or args.orthophoto_png or args.orthophoto_kmz or args.tiles):
         clear_nodata_value(orthophoto_file, 0)
 
     if args.crop > 0 or args.boundary:
