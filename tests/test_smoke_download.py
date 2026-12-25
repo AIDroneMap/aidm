@@ -189,13 +189,13 @@ class TestSmokeDownload(unittest.TestCase):
         self.assertEqual(target.read_bytes(), data)
         self.assertEqual(list((self.cache / digest).glob("*.tmp*")), [])
 
-    def test_deadline_bounds_max_time_and_stops_retries(self):
+    def test_deadline_stops_retries_without_cutting_active_download(self):
         digest = "0" * 64
         url = "http://127.0.0.1/dataset.zip"
-        max_times = self.work / "max-times"
+        curl_args = self.work / "curl-args"
         script = f"""set -euo pipefail
 CACHE={shlex.quote(str(self.cache))}
-MAX_TIMES={shlex.quote(str(max_times))}
+CURL_ARGS={shlex.quote(str(curl_args))}
 SECONDS=0
 sleep_count=0
 sleep() {{
@@ -208,13 +208,7 @@ sleep() {{
     fi
 }}
 curl() {{
-    while [ "$#" -gt 0 ]; do
-        if [ "$1" = "--max-time" ]; then
-            echo "$2" >> "$MAX_TIMES"
-            break
-        fi
-        shift
-    done
+    printf '%s\\n' "$*" >> "$CURL_ARGS"
     echo "curl: (22) The requested URL returned error: 403"
     return 22
 }}
@@ -233,13 +227,93 @@ download "$1" "$2"
         self.assertIn(f"could not download {url}:", result.stdout)
         self.assertIn("403", result.stdout)
         sleeps = self.calls.read_text().splitlines() if self.calls.exists() else []
-        budgets = [int(line) for line in max_times.read_text().splitlines()]
+        attempts = curl_args.read_text().splitlines()
         self.assertEqual(sleeps, ["sleep 10", "sleep 20"])
-        self.assertEqual(len(budgets), 3)
-        self.assertTrue(359 <= budgets[0] <= 360, budgets)
-        self.assertTrue(159 <= budgets[1] <= 160, budgets)
-        self.assertTrue(29 <= budgets[2] <= 30, budgets)
+        self.assertEqual(len(attempts), 3)
+        for args in attempts:
+            tokens = args.split()
+            self.assertNotIn("--max-time", tokens)
+            self.assertNotIn("-m", tokens)
+            self.assertIn("--connect-timeout", tokens)
+            self.assertEqual(tokens[tokens.index("--speed-time") + 1], "60")
+            self.assertEqual(tokens[tokens.index("--speed-limit") + 1], "1")
         self.assertEqual(list((self.cache / digest).glob("*.tmp*")), [])
+
+    def test_no_new_try_starts_once_sleep_reaches_deadline(self):
+        digest = "0" * 64
+        url = "http://127.0.0.1/dataset.zip"
+        curl_args = self.work / "curl-args-boundary"
+        script = f"""set -euo pipefail
+CACHE={shlex.quote(str(self.cache))}
+CURL_ARGS={shlex.quote(str(curl_args))}
+SECONDS=0
+sleep() {{
+    echo "sleep $*" >> "$CALLS"
+    SECONDS=360
+}}
+curl() {{
+    printf '%s\\n' "$*" >> "$CURL_ARGS"
+    echo "curl: (22) The requested URL returned error: 403"
+    return 22
+}}
+{self.helpers}
+download "$1" "$2"
+"""
+        result = subprocess.run(
+            ["bash", "-c", script, "smoke-test-download", url, digest],
+            env=self.env,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            timeout=60,
+        )
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn(f"could not download {url}:", result.stdout)
+        self.assertEqual(self.calls.read_text().splitlines(), ["sleep 10"])
+        self.assertEqual(len(curl_args.read_text().splitlines()), 1)
+        self.assertEqual(list((self.cache / digest).glob("*.tmp*")), [])
+
+    def test_active_download_is_not_cut_by_total_limit(self):
+        data = b"complete slow transfer"
+        digest = hashlib.sha256(data).hexdigest()
+        url = "http://127.0.0.1/dataset.zip"
+        curl_args = self.work / "curl-args-slow"
+        script = f"""set -euo pipefail
+CACHE={shlex.quote(str(self.cache))}
+CURL_ARGS={shlex.quote(str(curl_args))}
+out=""
+curl() {{
+    local args=("$@")
+    local i
+    for ((i = 0; i < ${{#args[@]}}; i++)); do
+        if [ "${{args[i]}}" = "-o" ]; then
+            out="${{args[i+1]}}"
+        fi
+        if [ "${{args[i]}}" = "--max-time" ] || [ "${{args[i]}}" = "-m" ]; then
+            echo "curl: (28) Operation timed out"
+            return 28
+        fi
+    done
+    printf '%s\\n' "$*" >> "$CURL_ARGS"
+    printf %s {shlex.quote(data.decode())} > "$out"
+}}
+{self.helpers}
+download "$1" "$2"
+echo "DOWNLOADED=$DOWNLOADED"
+"""
+        result = subprocess.run(
+            ["bash", "-c", script, "smoke-test-download", url, digest],
+            env=self.env,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            timeout=60,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout)
+        target = self.cache / digest / "dataset.zip"
+        self.assertEqual(target.read_bytes(), data)
+        self.assertIn(f"DOWNLOADED={target}", result.stdout)
+        self.assertEqual(len(curl_args.read_text().splitlines()), 1)
 
     @unittest.skipUnless(shutil.which("curl"), "curl is required for smoke download tests")
     def test_wrong_sha256_fails_with_existing_message(self):
