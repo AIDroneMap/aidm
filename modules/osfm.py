@@ -223,26 +223,29 @@ class OSFMContext:
                 photos = reconstruction.photos
 
             # create file list
+            # Only photos with a position carry an altitude that OpenSfM reads
+            num_gps = 0
             num_zero_alt = 0
             has_alt = True
-            has_gps = False
             with open(list_path, 'w') as fout:
                 for photo in photos:
-                    if photo.altitude is None:
-                        has_alt = False
-                    elif photo.altitude == 0:
-                        num_zero_alt += 1
-                    if photo.latitude is not None and photo.longitude is not None:
-                        has_gps = True
+                    if photo.has_geo():
+                        num_gps += 1
+                        if photo.altitude is None:
+                            has_alt = False
+                        elif photo.altitude == 0:
+                            num_zero_alt += 1
 
                     fout.write('%s\n' % os.path.join(images_path, photo.filename))
-            
+
+            has_gps = num_gps > 0
+
             # Without a position OpenSfM reads no altitude, and with "auto" it
             # would then not align the reconstruction at all
             has_alt = has_alt and has_gps
 
             # check 0 altitude images percentage when has_alt is True
-            if has_alt and num_zero_alt / len(photos) > 0.05:
+            if has_alt and num_zero_alt / num_gps > 0.05:
                 log.WARNING("More than 5% of images have zero altitude, this might be an indicator that the images have no altitude information")
                 has_alt = False
 
