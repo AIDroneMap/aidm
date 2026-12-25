@@ -404,16 +404,20 @@ class ODMLoadDatasetStage(types.ODM_Stage):
             log.WARNING("Reconstruction is not georeferenced, disabling rolling shutter correction")
             args.rolling_shutter = False
 
-        # Radiometric calibration needs thermal photos or calibration data
-        if args.radiometric_calibration != "none":
-            use_sun_sensor = args.radiometric_calibration == "camera+sun"
+        # Radiometric calibration needs thermal photos or calibration data.
+        # Keep args.radiometric_calibration as requested so options.json matches
+        # a repeated run with the same command.
+        radiometric_calibration = args.radiometric_calibration
+        if radiometric_calibration != "none":
+            use_sun_sensor = radiometric_calibration == "camera+sun"
             if not any(multispectral.has_radiometric_calibration(p, use_sun_sensor=use_sun_sensor) for p in photos):
                 reason = ("No photo is thermal or carries irradiance, a sun sensor value with a position, "
                           "or calibration coefficients"
                           if use_sun_sensor else
                           "No photo is thermal or carries irradiance or calibration coefficients")
-                log.WARNING("%s, disabling --radiometric-calibration %s" % (reason, args.radiometric_calibration))
-                args.radiometric_calibration = "none"
+                log.WARNING("%s, disabling --radiometric-calibration %s" % (reason, radiometric_calibration))
+                radiometric_calibration = "none"
+        outputs['radiometric_calibration'] = radiometric_calibration
         
         # GPS Z offset
         if 'gps_z_offset_is_set' in args:
