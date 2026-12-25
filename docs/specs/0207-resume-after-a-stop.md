@@ -43,7 +43,9 @@ deletes it.
   now happens after the stage is recorded as finished, because the stage
   cannot run again without them.
   When a later start has to run a stage again and the input of that stage is
-  deleted, the start begins at `opensfm`. A finished project keeps no journal.
+  deleted, the start begins at `opensfm`. The stages then run as after a
+  changed option: each one replaces what it makes, and the results that only
+  the earlier options made stay. A finished project keeps no journal.
   There a missing `opensfm/tracks.csv` tells that the option was used, and the
   stages from `opensfm` to `odm_georeferencing` that left results count as
   finished.

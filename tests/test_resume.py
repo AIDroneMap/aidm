@@ -611,6 +611,39 @@ class TestResume(EngineTest):
                 self.assertEqual(engine.work[0], first)
                 self.assertSameTree(project, expected)
 
+    def test_results_of_earlier_options_stay_after_the_disk_space_option(self):
+        reference = self.project()
+        self.start(self.Engine(reference), "--optimize-disk-space", "--dsm")
+        expected = self.tree(reference)
+        # The stand-ins of the later stages do not make these
+        earlier = {path: b"made with the earlier options" for path in [
+            "odm_texturing/odm_textured_model_geo.glb",
+            "odm_georeferencing/pc_classify_done.txt",
+            "odm_dem/dtm.tif",
+            "dsm_tiles/1/1/1.png",
+            "dtm_tiles/1/1/1.png",
+            "orthophoto_tiles/1/1/1.png",
+        ]}
+        for rerun in [[], ["--rerun-from", "odm_georeferencing"]]:
+            with self.subTest(rerun=rerun):
+                project = self.project()
+                copies = project + "-copies"
+                engine = self.Engine(project)
+                self.start(engine, "--optimize-disk-space", "--dsm", "--dtm", "--tiles")
+                for path, content in earlier.items():
+                    os.makedirs(os.path.dirname(os.path.join(project, path)), exist_ok=True)
+                    with open(os.path.join(project, path), "wb") as f:
+                        f.write(content)
+                for path in expected:
+                    if path.startswith(("odm_dem", "odm_orthophoto")):
+                        with open(os.path.join(project, path), "w") as f:
+                            f.write("old")
+
+                self.start(engine, "--optimize-disk-space", "--dsm", "--copy-to", copies, *rerun)
+                self.assertEqual(engine.work[0], "detect_features")
+                self.assertSameTree(project, {**expected, **earlier})
+                self.assertCopied(copies, project)
+
     def test_kill_with_a_changed_option_after_the_disk_space_option(self):
         from resume_engine import relative_image_list
         source = self.project()
@@ -1134,7 +1167,7 @@ class TestJournal(unittest.TestCase):
             clock.return_value = 200
             journal = start()
             self.assertEqual(journal.earlier_seconds, {"dataset": 10, "opensfm": 35})
-            journal.add_stale(["opensfm"])
+            journal.run_again(["opensfm"])
             self.assertEqual(journal.earlier_seconds, {"dataset": 10})
 
     def test_no_cluster_token_in_the_journal(self):

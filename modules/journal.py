@@ -196,12 +196,17 @@ class RunJournal:
         self.earlier_seconds = dict(state["seconds"])
         self._save()
 
-    def add_stale(self, stages):
-        """Record more stages whose results have to be deleted, before discarded()"""
-        self.discards = True
-        self.state["stale"] = self._ordered(set(self.state["stale"]) | set(stages))
-        self.state["finished"] = [s for s in self.state["finished"] if s not in stages]
-        for stage in stages:
+    def run_again(self, stages, stale=()):
+        """
+        Record more stages that run again, and more stages whose results have
+        to be deleted, before discarded()
+        """
+        self.discards = self.discards or bool(stale)
+        self.state["rerun"] = self._ordered(set(self.state["rerun"]) | set(stages))
+        self.state["stale"] = self._ordered(set(self.state["stale"]) | set(stale))
+        for stage in [*stages, *stale]:
+            if stage in self.state["finished"]:
+                self.state["finished"].remove(stage)
             self.state["seconds"].pop(stage, None)
             self.earlier_seconds.pop(stage, None)
         self._save()

@@ -126,11 +126,21 @@ class ODMApp:
 
         log.WARNING("The %s stage needs files that --optimize-disk-space deleted. All stages from opensfm on run again" %
                     (missing + [opensfm.name])[0])
-        stale = names[names.index(opensfm.name):]
-        if has_explicit_rerun(opensfm.args):
+        args = opensfm.args
+        stale = []
+        if has_explicit_rerun(args):
             # Leave the results that the user did not ask for
-            stale = [n for n in stale if names.index(n) < names.index(opensfm.args.rerun or opensfm.args.rerun_from[0])]
-        self.journal.add_stale(stale)
+            end = names.index(args.rerun or args.rerun_from[0]) - 1
+        else:
+            # This run does not replace the results after --end-with, and they
+            # belong to the old reconstruction
+            stale = names[end + 1:]
+
+        # As after a changed option, a stage replaces what it makes and leaves
+        # what only the earlier options made
+        again = names[names.index(opensfm.name):end + 1]
+        args.rerun_from = again + [n for n in args.rerun_from or [] if n not in again]
+        self.journal.run_again(again, stale)
 
     def discard_stale(self):
         """
