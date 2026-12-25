@@ -21,7 +21,7 @@ def get_point_cloud_crs(file):
     return str(crs)
 
 def get_raster_crs(file):
-    with rasterio.open(file, 'r') as f:
+    with rasterio.open(file, 'r', driver='GTiff') as f:
         return str(f.crs)
 
 def reproject_point_cloud(file, out_srs):
@@ -39,6 +39,7 @@ def reproject_raster(file, out_srs):
                 '-t_srs', out_srs,
                 file,
                 out_file,
+                '-if', 'GTiff',
                 '--config', 'GDAL_CACHEMAX', '%s%%' % get_max_memory()])
     return out_file
 
