@@ -277,7 +277,7 @@ class ODMOpenSfMStage(types.ODM_Stage):
             return
 
         files = [octx.path("tracks.csv"), octx.recon_backup_file()]
-        files += glob.glob(octx.path("undistorted", "depthmaps", "*.npz"))
+        files += glob.glob(os.path.join(glob.escape(octx.path("undistorted", "depthmaps")), "*.npz"))
 
         # Keep these if using OpenMVS
         if args.fast_orthophoto:

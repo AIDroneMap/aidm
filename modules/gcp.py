@@ -176,7 +176,7 @@ class GCPFile:
         if os.path.exists(gcp_file_output):
             os.remove(gcp_file_output)
 
-        files = list(map(os.path.basename, glob.glob(os.path.join(images_dir, "*"))))
+        files = list(map(os.path.basename, glob.glob(os.path.join(glob.escape(images_dir), "*"))))
 
         output = [self.raw_srs]
         files_found = 0

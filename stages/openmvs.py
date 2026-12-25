@@ -146,7 +146,7 @@ class ODMOpenMVSStage(types.ODM_Stage):
                                         openmvs_scene_file,
                                         ' '.join(config + gpu_config)))
                 
-                scene_files = glob.glob(os.path.join(tree.openmvs, "scene_[0-9][0-9][0-9][0-9].mvs"))
+                scene_files = glob.glob(os.path.join(glob.escape(tree.openmvs), "scene_[0-9][0-9][0-9][0-9].mvs"))
                 if len(scene_files) == 0:
                     raise system.ExitException("No OpenMVS scenes found. This could be a bug, or the reconstruction could not be processed.")
 

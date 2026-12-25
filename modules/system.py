@@ -68,13 +68,14 @@ def sighandler(signum, frame):
 signal.signal(signal.SIGINT, sighandler)
 signal.signal(signal.SIGTERM, sighandler)
 
-def run(cmd, env_paths=[context.superbuild_bin_path], env_vars={}, packages_paths=context.python_packages_paths, quiet=False, stdout=None):
+def run(cmd, env_paths=[context.superbuild_bin_path], env_vars={}, packages_paths=context.python_packages_paths, quiet=False, stdout=None, cwd=None):
     """
     Run a system command
     :param cmd a list starts the program with each item as one argument, exactly as given and with no shell.
         Use a list for a command that holds a text of the user, such as a file name or the value of an option.
         A string goes through the shell.
     :param stdout open file that takes the standard output of the program. The log then gets only its errors.
+    :param cwd directory in which to run the command. Defaults to the current directory.
     """
     global running_subprocesses
 
@@ -113,7 +114,7 @@ def run(cmd, env_paths=[context.superbuild_bin_path], env_vars={}, packages_path
         outputs = {'stdout': stdout, 'stderr': subprocess.PIPE}
 
     try:
-        p = subprocess.Popen(cmd if shell else args, shell=shell, env=env, start_new_session=True, **outputs)
+        p = subprocess.Popen(cmd if shell else args, shell=shell, env=env, cwd=cwd, start_new_session=True, **outputs)
     except FileNotFoundError as e:
         # The code a shell gives for a missing program
         raise SubprocessException(str(e), 127)
