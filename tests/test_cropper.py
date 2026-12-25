@@ -1,10 +1,8 @@
-import json
 import os
 import shutil
 import tempfile
 import unittest
 
-import fiona
 from osgeo import ogr
 
 from modules import system
@@ -33,11 +31,17 @@ def write_las(csv_path, las_path, origin_x, origin_y, size=30):
 
 
 def read_polygon(gpkg_path):
-    with fiona.open(gpkg_path, "r") as src:
-        features = list(src)
-    if len(features) != 1:
-        raise AssertionError("Expected 1 feature in %s, got %d" % (gpkg_path, len(features)))
-    return ogr.CreateGeometryFromJson(json.dumps(features[0]["geometry"]))
+    ds = ogr.GetDriverByName("GPKG").Open(gpkg_path, 0)
+    if ds is None:
+        raise AssertionError("Could not open %s" % gpkg_path)
+    try:
+        layer = ds.GetLayer()
+        features = list(layer)
+        if len(features) != 1:
+            raise AssertionError("Expected 1 feature in %s, got %d" % (gpkg_path, len(features)))
+        return features[0].GetGeometryRef().Clone()
+    finally:
+        ds = None
 
 
 class TestCropperFolderNames(unittest.TestCase):
