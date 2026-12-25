@@ -170,6 +170,27 @@ class TestRunOpenSfM(unittest.TestCase):
                 DataSet(self.tree.opensfm).save_camera_models({c.id: c for c in cameras})
                 self.assertEqual(octx.panorama_view_width(max_size), expected)
 
+    def test_free_disk_space_with_brackets_in_folder_name(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        project = os.path.join(tmp.name, "Vigna [2]")
+        neighbour = os.path.join(tmp.name, "Vigna 2")
+        own_dir = os.path.join(project, "opensfm", "undistorted", "depthmaps")
+        other_dir = os.path.join(neighbour, "opensfm", "undistorted", "depthmaps")
+        os.makedirs(own_dir)
+        os.makedirs(other_dir)
+        own_file = os.path.join(own_dir, "a.npz")
+        other_file = os.path.join(other_dir, "b.npz")
+        open(own_file, "w").close()
+        open(other_file, "w").close()
+
+        args = config.config(["--project-path", project])
+        tree = types.ODM_Tree(project)
+        ODMOpenSfMStage("opensfm", args).free_disk_space(args, {"tree": tree})
+
+        self.assertFalse(os.path.exists(own_file))
+        self.assertTrue(os.path.exists(other_file))
+
 
 if __name__ == "__main__":
     unittest.main()

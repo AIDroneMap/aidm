@@ -1,5 +1,8 @@
+import os
+import tempfile
 import time
 import unittest
+from unittest import mock
 import threading
 import random
 from modules.remote import LocalRemoteExecutor, Task, NodeTaskLimitReachedException
@@ -101,6 +104,37 @@ class TestRemote(unittest.TestCase):
 
         with self.assertRaises(exceptions.TaskFailedError):
             self.lre.run(TaskMock)
+
+    def test_execute_remote_task_with_brackets_in_folder_name(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        project = os.path.join(tmp.name, "Vigna [2]")
+        neighbour = os.path.join(tmp.name, "Vigna 2")
+        os.makedirs(os.path.join(project, "images"))
+        os.makedirs(os.path.join(neighbour, "images"))
+        own_image = os.path.join(project, "images", "own.jpg")
+        other_image = os.path.join(neighbour, "images", "other.jpg")
+        open(own_image, "w").close()
+        open(other_image, "w").close()
+
+        uploaded = []
+
+        class FakeNode:
+            def create_task(self, files, *args, **kwargs):
+                uploaded.extend(files)
+                task = mock.Mock()
+                task.uuid = "fake-task"
+                task.info.return_value = mock.Mock(status=TaskStatus.QUEUED)
+                return task
+
+        with mock.patch("modules.remote.config.config", return_value=mock.Mock()), \
+                mock.patch("modules.remote.get_submodel_args_dict", return_value={}):
+            task = Task(project, FakeNode(), {"tasks": [], "threads": []})
+            with self.assertRaises(NodeTaskLimitReachedException):
+                task.execute_remote_task(lambda error=None: None)
+
+        self.assertIn(own_image, uploaded)
+        self.assertNotIn(other_image, uploaded)
 
 if __name__ == '__main__':
     unittest.main()

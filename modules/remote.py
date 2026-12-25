@@ -337,7 +337,7 @@ class Task:
         seed_file = self.create_seed_payload(seed_files, touch_files=seed_touch_files)
         
         # Find all images
-        images = glob.glob(self.path("images/**"))
+        images = glob.glob(os.path.join(glob.escape(self.path("images")), "**"))
 
         # Add GCP (optional)
         if os.path.exists(self.path("gcp_list.txt")):
