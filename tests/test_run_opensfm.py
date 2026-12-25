@@ -151,6 +151,34 @@ class TestRunOpenSfM(unittest.TestCase):
                 OSFMContext(self.tree.opensfm).convert_and_undistort(IMAGE_WIDTH, runId=run_id)
                 self.assertEqual(self.read_config()["depthmap_resolution"], IMAGE_WIDTH // 4)
 
+    def test_convert_and_undistort_drops_non_tiff_and_missing_entries(self):
+        import contextlib
+        import io
+        from PIL import Image
+
+        camera = perspective_camera()
+        self.write_project(camera, stopped=True)
+        space_dir = self.opensfm(" ", "images")
+        os.makedirs(space_dir)
+        Image.new("RGB", (64, 48), (10, 20, 30)).save(os.path.join(space_dir, "extra.tif"), format="PNG")
+        with open(self.opensfm("image_list.txt"), "a") as f:
+            f.write(" /images/extra.tif\n/vsimem/missing.tif\n")
+
+        data = DataSet(self.tree.opensfm)
+        recon = data.load_reconstruction()[0]
+        recon.create_shot("extra.tif", camera.id, pygeometry.Pose())
+        recon.create_shot("missing.tif", camera.id, pygeometry.Pose())
+        data.save_reconstruction([recon])
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            OSFMContext(self.tree.opensfm).convert_and_undistort(IMAGE_WIDTH)
+
+        output = buf.getvalue()
+        self.assertEqual(os.listdir(self.opensfm("undistorted", "images")), ["a.jpg.tif"])
+        self.assertIn("extra.tif will not be used: its name ends in .tif, but the file is not a TIFF", output)
+        self.assertIn("missing.tif will not be used: it is not a file", output)
+
     def test_other_cameras_keep_their_configuration(self):
         settings, image_path = self.write_project(perspective_camera(), stopped=False)
         self.run_stage(image_path)

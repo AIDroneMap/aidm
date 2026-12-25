@@ -1,10 +1,12 @@
-import os, traceback, sys
+import json, os, traceback, sys
 
 from modules import context
+from modules import get_image_size
 from modules import types
 from modules import io
 from modules import system
 from modules import log
+from modules.osfm import OSFMContext
 
 from stages.dataset import ODMLoadDatasetStage
 from stages.run_opensfm import ODMOpenSfMStage
@@ -19,6 +21,51 @@ from stages.splitmerge import ODMSplitStage, ODMMergeStage
 
 from stages.odm_report import ODMReport
 from stages.odm_postprocess import ODMPostProcess
+
+
+def _is_vsi_path(path):
+    return path.lower().startswith("/vsi")
+
+
+def _has_invalid_saved_photo(project_path):
+    """Return True if images.json or opensfm/image_list.txt names a photo the engine leaves out."""
+    invalid = False
+
+    def check(base_dir, entry):
+        nonlocal invalid
+        photo_path = os.path.join(base_dir, entry)
+        if os.path.isfile(photo_path):
+            try:
+                get_image_size.check_tiff(photo_path)
+            except get_image_size.NotATiffError as e:
+                log.WARNING("%s will not be used: %s" % (os.path.basename(entry), str(e)))
+                invalid = True
+        elif _is_vsi_path(photo_path):
+            log.WARNING("%s will not be used: it is not a file" % os.path.basename(entry))
+            invalid = True
+
+    db_path = os.path.join(project_path, "images.json")
+    if os.path.isfile(db_path):
+        images_dir = os.path.join(project_path, "images")
+        try:
+            with open(db_path, "r") as f:
+                entries = json.load(f)
+            if isinstance(entries, list):
+                for entry in entries:
+                    if isinstance(entry, dict) and isinstance(entry.get("filename"), str):
+                        check(images_dir, entry["filename"])
+        except (OSError, ValueError):
+            pass
+
+    opensfm_dir = os.path.join(project_path, "opensfm")
+    list_path = os.path.join(opensfm_dir, "image_list.txt")
+    if os.path.isfile(list_path):
+        with open(list_path, "r") as f:
+            for line in f.read().splitlines():
+                if line:
+                    check(opensfm_dir, line)
+
+    return invalid
 
 
 class ODMApp:
@@ -57,6 +104,7 @@ class ODMApp:
         postprocess = ODMPostProcess('odm_postprocess', args, progress=100.0)
         
 
+        self.project_path = args.project_path
         self.journal = journal
         self.stages = [dataset, split, merge, opensfm, openmvs, filterpoints, meshing, texturing,
                        georeferencing, dem, orthophoto, report, postprocess]
@@ -101,6 +149,8 @@ class ODMApp:
 
     def execute(self):
         try:
+            if self.journal is not None and _has_invalid_saved_photo(self.project_path):
+                self.journal.invalidate(OSFMContext(os.path.join(self.project_path, "opensfm")).split_input())
             self.discard_stale()
             self.first_stage.run()
             log.logger.log_json_success()
