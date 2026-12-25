@@ -18,6 +18,7 @@ import yaml
 from PIL import Image
 
 from modules import config
+from modules.arghelpers import find_rerun_stage, save_opts
 from modules.multispectral import has_radiometric_calibration
 from modules.photo import ODM_Photo
 from opensfm import pygeometry, pymap
@@ -157,10 +158,25 @@ class TestRadiometricCalibrationOption(unittest.TestCase):
         self.write_photo("a.jpg")
         for mode in ("camera", "camera+sun"):
             with self.subTest(mode=mode):
-                args, _, log_out = self.load(mode)
-                self.assertEqual(args.radiometric_calibration, "none")
+                args, outputs, log_out = self.load(mode)
+                self.assertEqual(args.radiometric_calibration, mode)
+                self.assertEqual(outputs["radiometric_calibration"], "none")
                 self.assertIn("--radiometric-calibration %s" % mode, log_out)
                 self.assertIn("No photo is thermal", log_out)
+
+    def test_repeated_command_does_not_schedule_rerun(self):
+        self.write_photo("a.jpg")
+        for mode in ("camera", "camera+sun"):
+            with self.subTest(mode=mode):
+                args, outputs, _ = self.load(mode)
+                self.assertEqual(outputs["radiometric_calibration"], "none")
+                opts_json = os.path.join(self.project, "options.json")
+                save_opts(opts_json, args)
+                rerun_stage, opts_diff = find_rerun_stage(
+                    opts_json, self.args(mode), config.rerun_stages, config.processopts
+                )
+                self.assertIsNone(rerun_stage)
+                self.assertEqual(opts_diff, {})
 
     def test_ordinary_photos_match_undistortion_without_option(self):
         results = {}
@@ -198,12 +214,13 @@ class TestRadiometricCalibrationOption(unittest.TestCase):
                 with self.subTest(case=label, mode=mode):
                     self.new_project()
                     self.write_photo("a.jpg", **kwargs)
-                    args, _, log_out = self.load(mode)
+                    args, outputs, log_out = self.load(mode)
+                    self.assertEqual(args.radiometric_calibration, mode)
                     if mode in keep_modes:
-                        self.assertEqual(args.radiometric_calibration, mode)
+                        self.assertEqual(outputs["radiometric_calibration"], mode)
                         self.assertNotIn("disabling --radiometric-calibration", log_out)
                     else:
-                        self.assertEqual(args.radiometric_calibration, "none")
+                        self.assertEqual(outputs["radiometric_calibration"], "none")
                         self.assertIn("--radiometric-calibration %s" % mode, log_out)
 
     def test_sun_sensor_without_position_disables_calibration(self):
@@ -211,8 +228,9 @@ class TestRadiometricCalibrationOption(unittest.TestCase):
             with self.subTest(place=place):
                 self.new_project()
                 self.write_photo("a.jpg", place=place, Camera_SunSensor="30000")
-                args, _, log_out = self.load("camera+sun")
-                self.assertEqual(args.radiometric_calibration, "none")
+                args, outputs, log_out = self.load("camera+sun")
+                self.assertEqual(args.radiometric_calibration, "camera+sun")
+                self.assertEqual(outputs["radiometric_calibration"], "none")
                 self.assertIn("--radiometric-calibration camera+sun", log_out)
 
     def test_mixed_jobs_keep_calibration(self):
@@ -227,9 +245,17 @@ class TestRadiometricCalibrationOption(unittest.TestCase):
                 self.new_project()
                 self.write_photo("rgb.jpg")
                 self.write_photo("band.jpg", **special_kwargs)
-                args, _, log_out = self.load(mode)
+                args, outputs, log_out = self.load(mode)
                 self.assertEqual(args.radiometric_calibration, mode)
+                self.assertEqual(outputs["radiometric_calibration"], mode)
                 self.assertNotIn("disabling --radiometric-calibration", log_out)
+
+    def test_invalid_calibration_coefficients_disable_calibration(self):
+        self.write_photo("bad_coeff.jpg", MicaSense_RadiometricCalibration="0.1 invalid 0.3")
+        args, outputs, log_out = self.load("camera")
+        self.assertEqual(args.radiometric_calibration, "camera")
+        self.assertEqual(outputs["radiometric_calibration"], "none")
+        self.assertIn("--radiometric-calibration camera", log_out)
 
     def test_has_radiometric_calibration_edge_values(self):
         photo = self.write_photo("zero_sun.jpg", Camera_SunSensor="0")
@@ -241,6 +267,9 @@ class TestRadiometricCalibrationOption(unittest.TestCase):
         self.assertTrue(has_radiometric_calibration(photo, use_sun_sensor=True))
 
         photo = self.write_photo("bad_coeff.jpg", MicaSense_RadiometricCalibration="0.1 0.2")
+        self.assertFalse(has_radiometric_calibration(photo, use_sun_sensor=False))
+
+        photo = self.write_photo("invalid_coeff.jpg", MicaSense_RadiometricCalibration="0.1 invalid 0.3")
         self.assertFalse(has_radiometric_calibration(photo, use_sun_sensor=False))
 
 
