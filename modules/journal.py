@@ -196,11 +196,6 @@ class RunJournal:
         self.earlier_seconds = dict(state["seconds"])
         self._save()
 
-    def take_as_finished(self, stages):
-        """Record stages that an earlier run finished, for a project without a journal"""
-        self.state["finished"] = self._ordered(set(self.state["finished"]) | set(stages))
-        self._save()
-
     def add_stale(self, stages):
         """Record more stages whose results have to be deleted, before discarded()"""
         self.discards = True
@@ -209,6 +204,11 @@ class RunJournal:
         for stage in stages:
             self.state["seconds"].pop(stage, None)
             self.earlier_seconds.pop(stage, None)
+        self._save()
+
+    def take_as_finished(self, stages):
+        """Record stages that an earlier run finished, for a project without a journal"""
+        self.state["finished"] = self._ordered(set(self.state["finished"]) | set(stages))
         self._save()
 
     def invalidate(self, split_input):
