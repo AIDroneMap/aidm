@@ -19,6 +19,7 @@ from modules import align
 from modules import system
 from modules.boundary import load_boundary
 from modules.exiftool import extract_raw_thermal_image_data
+from modules.osfm import OSFMContext
 
 RING = [[10.0, 45.0], [10.001, 45.0], [10.001, 45.002], [10.0, 45.0]]
 
@@ -86,6 +87,87 @@ class TestRasters(unittest.TestCase):
             align.get_raster_crs(png)
         with self.assertRaises(system.SubprocessException):
             align.reproject_raster(png, "EPSG:32633")
+
+    def test_align_raster_with_overviews_in_another_file(self):
+        data = np.arange(64 * 64, dtype=np.float32).reshape(1, 64, 64)
+
+        def write(name, value=None):
+            path = os.path.join(self.root, name)
+            with rasterio.open(path, "w", driver="GTiff", width=data.shape[2], height=data.shape[1], count=1,
+                               dtype="float32", crs="EPSG:32632", transform=from_origin(500000, 5000000, 1, 1),
+                               nodata=-1) as dst:
+                dst.write(data if value is None else np.full_like(data, value))
+            return path
+
+        plain = write("plain.tif")
+        self.assertEqual(align.without_overview_file(plain), plain)
+
+        # The overviews hold other values than the raster, to see which one is read
+        named = write("named.tif")
+        overviews = write("other.tif", 9999)
+        with rasterio.open(overviews, "r+") as dst:
+            dst.build_overviews([2, 4])
+        with rasterio.open(named, "r+") as dst:
+            dst.update_tags(ns="OVERVIEWS", OVERVIEW_FILE=overviews)
+
+        def smaller(path):
+            with rasterio.open(path) as src:
+                return src.read(1, out_shape=(32, 32))
+
+        self.assertTrue((smaller(named) == 9999).all())
+        copy = align.without_overview_file(named)
+        np.testing.assert_array_equal(smaller(copy), smaller(plain))
+        with rasterio.open(copy) as src:
+            self.assertEqual((src.crs.to_epsg(), src.nodata, src.transform.c), (32632, -1, 500000))
+            np.testing.assert_array_equal(src.read(), data)
+
+    @unittest.skipIf(sys.platform == "win32", "the stand-in program is a POSIX script")
+    def test_opensfm_reads_only_photo_formats(self):
+        """OpenSfM asks GDAL for the size of a photo that Pillow cannot read"""
+        photos = os.path.join(self.root, "photos")
+        os.makedirs(photos)
+        rgb = np.zeros((3, 32, 48), dtype=np.uint8)
+        for driver in ["BMP", "GTiff", "JPEG", "PNG", "WEBP", "JP2OpenJPEG", "GIF", "PNM"]:
+            bands = rgb[:1] if driver == "GIF" else rgb
+            with rasterio.open(os.path.join(photos, driver), "w", driver=driver, width=48, height=32,
+                               count=len(bands), dtype="uint8") as dst:
+                dst.write(bands)
+        with rasterio.open(os.path.join(photos, "float.tif"), "w", driver="GTiff", width=48, height=32,
+                           count=3, dtype="float32") as dst:
+            dst.write(rgb.astype(np.float32))
+        with open(os.path.join(photos, "grid.jpg"), "w") as f:
+            f.write("ncols 4\nnrows 2\nxllcorner 0\nyllcorner 0\ncellsize 1\n1 2 3 4\n5 6 7 8\n")
+
+        os.makedirs(os.path.join(self.root, "bin"))
+        program = os.path.join(self.root, "bin", "opensfm")
+        with open(program, "w") as f:
+            f.write("""#!%s
+import json, os, sys
+import rasterio
+from opensfm.io import IoFilesystemDefault
+folder, res = sys.argv[2], {}
+for name in os.listdir(folder):
+    path = os.path.join(folder, name)
+    try:
+        with rasterio.open(path) as src:
+            driver = src.driver
+        res[name] = [driver, list(IoFilesystemDefault.image_size(path))]
+    except rasterio.errors.RasterioIOError:
+        res[name] = None
+with open(os.path.join(os.path.dirname(folder), "read.json"), "w") as f:
+    json.dump(res, f)
+""" % sys.executable)
+        os.chmod(program, 0o755)
+
+        with mock.patch.object(context, "opensfm_path", self.root):
+            OSFMContext(photos).run("extract_metadata")
+        with open(os.path.join(self.root, "read.json")) as f:
+            read = json.load(f)
+
+        self.assertIsNone(read.pop("grid.jpg"))
+        self.assertEqual(read.pop("float.tif"), ["GTiff", [32, 48]])
+        self.assertEqual(read, {name: [name, [32, 48]] for name in read})
+        self.assertEqual(len(read), 8)
 
     @unittest.skipIf(sys.platform == "win32", "the stand-in program is a POSIX script")
     def test_raw_thermal_image(self):

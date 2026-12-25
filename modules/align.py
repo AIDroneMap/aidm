@@ -24,6 +24,25 @@ def get_raster_crs(file):
     with rasterio.open(file, 'r', driver='GTiff') as f:
         return str(f.crs)
 
+def without_overview_file(file):
+    """
+    A GeoTIFF can name another file that holds its overviews. The alignment
+    needs only the raster itself, so it gets a copy that names none.
+    :return path of the copy, or file if it names no other file
+    """
+    with rasterio.open(file, 'r', driver='GTiff') as f:
+        if not any(k.upper() == 'OVERVIEW_FILE' for k in f.tags(ns='OVERVIEWS')):
+            return file
+
+    out_file = io.related_file_path(file, postfix="_no_overviews_tmp")
+    shutil.copyfile(file, out_file)
+    # GDAL keeps what does not fit in a TIFF tag in this file
+    if os.path.isfile(file + '.aux.xml'):
+        shutil.copyfile(file + '.aux.xml', out_file + '.aux.xml')
+    with rasterio.open(out_file, 'r+', driver='GTiff') as f:
+        f.update_tags(ns='OVERVIEWS', OVERVIEW_FILE='')
+    return out_file
+
 def reproject_point_cloud(file, out_srs):
     out_file = io.related_file_path(file, postfix="_reprojected_tmp")
     pipeline = pdal.Pipeline(json.dumps([ file, {
@@ -69,6 +88,12 @@ def compute_alignment_matrix(input_laz, align_file, stats_dir):
 
     try:
         log.INFO("Align CRS: %s" % align_crs)
+        if repr_func == reproject_raster:
+            raster = without_overview_file(align_file)
+            if raster != align_file:
+                align_file = raster
+                to_delete += [raster, raster + '.aux.xml']
+
         if input_crs != align_crs:
             # Reprojection needed
             log.INFO("Reprojecting %s to %s" % (align_file, input_crs))
