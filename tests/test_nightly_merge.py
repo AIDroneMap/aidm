@@ -47,6 +47,14 @@ FAKE_GH = textwrap.dedent("""\
     if args[:2] == ["pr", "list"]:
         out(world.get("prs", []))
     if args[:2] == ["pr", "view"]:
+        if args[args.index("--json") + 1] == "closingIssuesReferences":
+            if args[2] in world.get("post_merge_view_fails", []):
+                print("post-merge view failed", file=sys.stderr)
+                sys.exit(1)
+            post = world.get("post_merge_closing_issues", {})
+            if args[2] in post:
+                out({"closingIssuesReferences": post[args[2]]})
+            out({"closingIssuesReferences": world["pr"][args[2]].get("closingIssuesReferences", [])})
         out(world["pr"][args[2]])
     if args[:2] == ["run", "list"]:
         out(world.get("runs", {}).get(args[args.index("--commit") + 1], []))
@@ -192,9 +200,10 @@ class TestMergeReady(unittest.TestCase):
             "prs": [{"number": 5, "isDraft": False}],
             "pr": {"5": snapshot(["Dockerfile"])},
         })
-        views = [c for c in calls if c[:2] == ["pr", "view"]]
+        merge_index = calls.index(self.merges(calls)[0])
+        views = [c for c in calls[:merge_index] if c[:2] == ["pr", "view"]]
         self.assertEqual(len(views), 1)
-        self.assertIn("headRefOid,reviewDecision,statusCheckRollup,files,closingIssuesReferences", views[0])
+        self.assertIn("headRefOid,reviewDecision,statusCheckRollup,files", views[0])
 
     def test_ci_code_is_never_merged(self):
         _, calls, output = self.run_script({
@@ -343,6 +352,31 @@ class TestMergeReady(unittest.TestCase):
         self.assertEqual([c[2] for c in self.closes(calls)], ["217", "218", "219"])
         self.assertIn("could not read linked issue #216", p.stdout)
         self.assertIn("could not close linked issue #217", p.stdout)
+        self.assertIn("merged=#5 #6\n", output)
+
+    def test_link_removed_before_merge_is_not_closed(self):
+        p, calls, output = self.run_script({
+            "prs": [{"number": 5, "isDraft": False}],
+            "pr": {"5": snapshot(["Dockerfile"], closing_issues=[issue_ref(216), issue_ref(217)])},
+            "post_merge_closing_issues": {"5": [issue_ref(217), issue_ref(218)]},
+        })
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual([c[2] for c in calls if c[:2] == ["issue", "view"]], ["217", "218"])
+        self.assertEqual([c[2] for c in self.closes(calls)], ["217", "218"])
+        self.assertIn("merged=#5\n", output)
+
+    def test_failed_post_merge_link_read_skips_closure_and_continues(self):
+        p, calls, output = self.run_script({
+            "prs": [{"number": 5, "isDraft": False}, {"number": 6, "isDraft": False}],
+            "pr": {
+                "5": snapshot(["Dockerfile"], closing_issues=[issue_ref(216)]),
+                "6": snapshot(["docker/gcc"], closing_issues=[issue_ref(217)]),
+            },
+            "post_merge_view_fails": ["5"],
+        })
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual([c[2] for c in self.closes(calls)], ["217"])
+        self.assertIn("could not read linked issues after merge", p.stdout)
         self.assertIn("merged=#5 #6\n", output)
 
 

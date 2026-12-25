@@ -123,9 +123,15 @@ def linked_issues(snapshot, repo):
     return sorted(numbers)
 
 
-def close_linked_issues(pr_number, issues):
-    """Close each open issue in issues after pr_number merged. Never raises."""
-    for issue in issues:
+def close_linked_issues(pr_number, repo):
+    """Read current links after pr_number merged and close open ones. Never raises."""
+    try:
+        current = gh_json("pr", "view", str(pr_number), "--json", "closingIssuesReferences") or {}
+    except (subprocess.CalledProcessError, ValueError) as e:
+        detail = (getattr(e, "stderr", "") or str(e)).strip()
+        print("::warning::#%d could not read linked issues after merge: %s" % (pr_number, detail))
+        return
+    for issue in linked_issues(current, repo):
         try:
             state = (gh_json("issue", "view", str(issue), "--json", "state") or {}).get("state")
         except (subprocess.CalledProcessError, ValueError) as e:
@@ -155,10 +161,10 @@ def merge_ready():
     prs = gh_json("pr", "list", "--base", "master", "--state", "open",
                   "--json", "number,isDraft", "--limit", "100") or []
     for number in sorted(p["number"] for p in prs if not p.get("isDraft")):
-        # One snapshot: the files, the head commit, the review, the checks and
-        # the linked issues all describe the same commit.
+        # One snapshot: the files, the head commit, the review and the checks
+        # all describe the same commit.
         snapshot = gh_json("pr", "view", str(number),
-                           "--json", "headRefOid,reviewDecision,statusCheckRollup,files,closingIssuesReferences")
+                           "--json", "headRefOid,reviewDecision,statusCheckRollup,files")
         files = [f["path"] for f in snapshot.get("files") or []]
         head = snapshot["headRefOid"]
         if len(files) >= MAX_FILES:
@@ -186,7 +192,7 @@ def merge_ready():
             continue
         print("#%d merged at %s" % (number, head))
         merged.append(number)
-        close_linked_issues(number, linked_issues(snapshot, repo))
+        close_linked_issues(number, repo)
     return merged
 
 
