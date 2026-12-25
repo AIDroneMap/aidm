@@ -163,6 +163,19 @@ class TestSmokeDownload(unittest.TestCase):
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
         )
+        def cleanup_first():
+            release.set()
+            if first.poll() is None:
+                first.terminate()
+                try:
+                    first.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    first.kill()
+                    first.wait(timeout=5)
+            if first.stdout is not None:
+                first.stdout.close()
+
+        self.addCleanup(cleanup_first)
         try:
             self.assertTrue(started.wait(timeout=10), "first download did not start")
             second, _ = self.run_download(url, digest)
