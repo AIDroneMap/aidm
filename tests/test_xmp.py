@@ -742,6 +742,33 @@ class TestCameraAngles(unittest.TestCase):
                     self.assertEqual(photo.pitch, tilt)
                     self.check(photo, tilted(EAST, tilt))
 
+    def test_gimbal_angles_all_zero_are_unknown(self):
+        # A DJI Mini 2 writes them, next to a real yaw of the aircraft
+        for make in ('DJI', 'Hasselblad'):
+            for flight_yaw in (None, 90):
+                with self.subTest(make=make, flight_yaw=flight_yaw):
+                    photo = self.dji(('+0.00', '+0.00', '+0.00'), flight_yaw, make=make)
+                    # stages/dataset.py makes sky masks for photos without a pitch
+                    self.assertEqual((photo.yaw, photo.pitch, photo.roll), (None, None, None))
+                    self.assertFalse(photo.has_opk())
+                    self.assertNotIn('opk', photo.to_opensfm_exif(horizon_angles=True))
+
+    def test_angles_near_the_horizon_are_left_out(self):
+        for place in PLACES:
+            for tilt, looks_at_ground in ((0, True), (84, True), (86, False), (90, False), (120, False), (180, False)):
+                photos = {
+                    'pitch': self.camera(30, tilt, 0, place=place),
+                    'roll': self.camera(30, 0, tilt, place=place),
+                    'gimbal': self.dji((30, tilt - 90, 0), 30, place=place),
+                    'turned gimbal': self.dji((30, tilt - 90, 180), 30, place=place),
+                    'gimbal without yaw': self.dji((None, tilt - 90, 0), 30, place=place),
+                }
+                for name, photo in photos.items():
+                    with self.subTest(place=place, tilt=tilt, angles=name):
+                        self.assertEqual('opk' in photo.to_opensfm_exif(), looks_at_ground)
+                        self.assertEqual(photo.to_opensfm_exif(horizon_angles=True)['opk'],
+                                         {'omega': photo.omega, 'phi': photo.phi, 'kappa': photo.kappa})
+
 
 if __name__ == '__main__':
     unittest.main()

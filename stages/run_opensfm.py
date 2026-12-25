@@ -79,7 +79,9 @@ class ODMOpenSfMStage(types.ODM_Stage):
 
         octx = OSFMContext(tree.opensfm, self.journal)
         octx.setup(args, tree.dataset_raw, photos, reconstruction=reconstruction, rerun=self.rerun())
-        octx.photos_to_metadata(photos, args.rolling_shutter, args.rolling_shutter_readout, args.gps_accuracy, self.rerun())
+        # Triangulation starts from the angles of every photo
+        octx.photos_to_metadata(photos, args.rolling_shutter, args.rolling_shutter_readout, args.gps_accuracy, self.rerun(),
+                                horizon_angles=args.sfm_algorithm == 'triangulation')
         self.update_progress(20)
         octx.feature_matching(self.rerun())
         self.update_progress(30)
