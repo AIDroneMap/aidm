@@ -66,10 +66,12 @@ COPY --from=builder /usr/local /usr/local
 
 # Install shared libraries that we depend on via APT, but *not*
 # the -dev packages to save space!
-# Also run a smoke test on AIDM and OpenSfM
+# Also check the float textures of the texrecon just built, and run a smoke
+# test on AIDM and OpenSfM
 RUN bash configure.sh installruntimedeps \
   && apt-get clean \
   && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/* \
+  && AIDM_TEST_TEXRECON=1 python3 -m unittest tests/test_texrecon_float_range.py \
   && bash run.sh --help \
   && bash -c "eval $(python3 /code/modules/context.py) && python3 -c 'from opensfm import io, pymap' && AIDM_REQUIRE_OPENSFM_DUAL=1 python3 -m unittest tests/test_opensfm_dual.py"
 

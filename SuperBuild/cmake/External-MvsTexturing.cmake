@@ -19,6 +19,9 @@ if (MSVC)
   message(STATUS "${_mvstexturing_msvc_run_output}")
   list(APPEND _mvstexturing_msvc_args
     "-DCMAKE_CXX_FLAGS_INIT:STRING=/FI\"${_mvstexturing_msvc_dir}/MsvcMapmap.h\"")
+  # mvs-texturing takes mimalloc in place of the Windows heap when CMake finds
+  # it. Keep the Windows heap, whatever the deps export holds.
+  list(APPEND _mvstexturing_msvc_args -DTEXRECON_USE_MIMALLOC=OFF)
 endif()
 
 ExternalProject_Add(${_proj_name}
@@ -29,7 +32,7 @@ ExternalProject_Add(${_proj_name}
   #--Download step--------------
   DOWNLOAD_DIR      ${SB_DOWNLOAD_DIR}/${_proj_name}
   GIT_REPOSITORY    https://github.com/WebODM/mvs-texturing
-  GIT_TAG           a56b5e7f95f0bb1dd1e1eb89ce5da202349c0e01
+  GIT_TAG           10da6d6e616691e0b492c8e406fba4d96d25d3c9
   #--Update/Patch step----------
   UPDATE_COMMAND    ""
   #--Configure step-------------
