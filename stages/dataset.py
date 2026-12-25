@@ -405,7 +405,10 @@ class ODMLoadDatasetStage(types.ODM_Stage):
         
         # GPS Z offset
         if 'gps_z_offset_is_set' in args:
-            log.INFO("Adjusting GPS Z offset by %s for all images" % args.gps_z_offset)
+            # The offset alone is no altitude. Only when no photo has one, all
+            # start at the offset.
+            shifted = [p for p in photos if p.has_altitude()] or photos
+            log.INFO("Adjusting GPS Z offset by %s for %s of %s images" % (args.gps_z_offset, len(shifted), len(photos)))
 
-            for p in photos:
+            for p in shifted:
                 p.adjust_z_offset(args.gps_z_offset)

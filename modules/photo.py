@@ -1166,6 +1166,10 @@ class ODM_Photo:
     def has_geo(self):
         return self.latitude is not None and \
             self.longitude is not None
+
+    def has_altitude(self):
+        """False also for an altitude of exactly 0, which a camera writes when it knows none"""
+        return self.altitude is not None and self.altitude != 0
     
     def compute_opk(self):
         if self.has_ypr() and self.has_geo():

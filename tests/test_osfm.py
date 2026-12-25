@@ -114,6 +114,8 @@ class TestSetupReferenceLLA(unittest.TestCase):
             latitude=44.0581,
             longitude=-121.3155,
             altitude=2019.8,
+            has_geo=lambda: True,
+            has_altitude=lambda: True,
             mask=None,
             width=4000,
             height=3000,
