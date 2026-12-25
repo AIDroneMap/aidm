@@ -617,21 +617,38 @@ class TestReflectanceNoData(OrthophotoTestCase):
                 self.assertEqual(band_nodata_lines(marked), ["NoData Value=0"] * 5)
                 self.assertFalse(os.path.exists(marked + ".aux.xml"))
 
+        cog_data = synthetic_ms_float(1024, 1024, bands=5)
+        for b in range(4):
+            cog_data[b, 64:960, 64:960] = np.linspace(0.05, 0.85, 896, dtype=np.float32)[None, :]
+            # Odd pixel coordinate is omitted by NEAREST overviews, so exact
+            # min/max scaling diverges from GDAL's approximate preview scaling.
+            cog_data[b, 513, 513] = 10.0
+            cog_data[b, 400:410, 400:410] = 0.0
+        cog_data[4, 400:410, 400:410] = 255.0
+
         cog_unmarked = self.path("report_cog_unmarked.tif")
         cog_marked = self.path("report_cog_marked.tif")
-        write_ms_raster(cog_unmarked, data)
-        write_ms_raster(cog_marked, data)
+        write_ms_raster(cog_unmarked, cog_data)
+        write_ms_raster(cog_marked, cog_data)
         recon = FakeReconstruction([FakePhoto(thermal=False)])
         self.run_post(cog_unmarked, self.path("ct1"),
                       self.make_args(radiometric_calibration="none", cog=True), recon)
         self.run_post(cog_marked, self.path("ct2"),
                       self.make_args(radiometric_calibration="camera", cog=True), recon)
+        ds = gdal.Open(cog_unmarked)
+        try:
+            self.assertGreaterEqual(ds.GetRasterBand(1).GetOverviewCount(), 2)
+            _, approx_max = ds.GetRasterBand(1).ComputeRasterMinMax(1)
+            self.assertLess(approx_max, 1.0)
+        finally:
+            ds = None
         png_cog_unmarked = self.path("cog_preview_unmarked.png")
         png_cog_marked = self.path("cog_preview_marked.png")
         orthophoto.generate_png(cog_unmarked, png_cog_unmarked, outsize=128)
         orthophoto.generate_png(cog_marked, png_cog_marked, outsize=128)
         self.assertEqual(sha256(png_cog_marked), sha256(png_cog_unmarked))
         self.assertEqual(band_nodata_lines(cog_marked), ["NoData Value=0"] * 5)
+        self.assertFalse(os.path.exists(cog_marked + ".aux.xml"))
 
     def test_split_merge_crop_only_clears_and_restores_nodata(self):
         """A crop-only split merge matches the unmarked crop and keeps NoData Value=0."""
