@@ -108,7 +108,9 @@ class ODMOpenSfMStage(types.ODM_Stage):
 
         # We now switch to a geographic CRS
         if reconstruction.is_georeferenced() and (not io.file_exists(tree.opensfm_topocentric_reconstruction) or self.rerun()):
-            octx.export_geocoords(reconstruction.georef.proj4(), reconstruction.georef.utm_offset())
+            # Ground control points take the place of the photo positions in the fit of the model
+            octx.export_geocoords(reconstruction.georef.proj4(), reconstruction.georef.utm_offset(),
+                                  photos=[] if reconstruction.has_gcp() else photos)
             shutil.move(tree.opensfm_reconstruction, tree.opensfm_topocentric_reconstruction)
             shutil.move(tree.opensfm_geocoords_reconstruction, tree.opensfm_reconstruction)
         else:
