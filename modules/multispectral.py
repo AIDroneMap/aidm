@@ -126,7 +126,11 @@ def has_radiometric_calibration(photo, use_sun_sensor=True):
         return True
     if use_sun_sensor and photo.get_sun_sensor() and photo.has_geo():
         return True
-    return any(c is not None for c in photo.get_radiometric_calibration())
+    try:
+        coeffs = photo.get_radiometric_calibration()
+    except ValueError:
+        return False
+    return any(c is not None for c in coeffs)
 
 def dn_to_reflectance(photo, image, use_sun_sensor=True):
     radiance = dn_to_radiance(photo, image)
