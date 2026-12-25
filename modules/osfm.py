@@ -10,7 +10,6 @@ import rasterio
 from pyproj import CRS, Transformer
 from scipy import spatial
 from modules import io
-from modules import get_image_size
 from modules import log
 from modules import system
 from modules import context
@@ -236,39 +235,17 @@ class OSFMContext:
 
                 data.save_reconstruction([merged])
 
-    def _has_invalid_tiff(self, list_path):
-        """Return True when image_list.txt names a .tif or .tiff file that is not a TIFF."""
-        invalid = False
-        with open(list_path) as f:
-            for line in f:
-                entry = line.strip()
-                if not entry:
-                    continue
-                photo_path = os.path.join(self.opensfm_project_path, entry)
-                if os.path.isfile(photo_path):
-                    try:
-                        get_image_size.check_tiff(photo_path)
-                    except get_image_size.NotATiffError as e:
-                        log.WARNING("%s will not be used: %s" % (os.path.basename(entry), str(e)))
-                        invalid = True
-        return invalid
-
     def setup(self, args, images_path, photos, reconstruction, append_config = [], rerun=False):
         """
         Setup a OpenSfM project
         """
-        list_path = os.path.join(self.opensfm_project_path, 'image_list.txt')
-        if not rerun and io.file_exists(list_path) and self._has_invalid_tiff(list_path):
-            rerun = True
-            if self.journal is not None:
-                self.journal.keep_steps(lambda s: False)
-
         if rerun and io.dir_exists(self.opensfm_project_path):
             shutil.rmtree(self.opensfm_project_path)
 
         if not io.dir_exists(self.opensfm_project_path):
             system.mkdir_p(self.opensfm_project_path)
 
+        list_path = os.path.join(self.opensfm_project_path, 'image_list.txt')
         if not io.file_exists(list_path) or rerun:
 
             if reconstruction.multi_camera:
