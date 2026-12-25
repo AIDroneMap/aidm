@@ -327,8 +327,7 @@ class ODM_Photo:
         """
         Remove a position at exactly latitude 0, longitude 0.
 
-        A camera without a GPS fix often writes it. The altitude stays, since
-        one photo without it turns the altitudes off for the whole job.
+        A camera without a GPS fix often writes it.
         """
         if self.latitude == 0 and self.longitude == 0:
             log.WARNING("%s has no GPS fix (latitude 0, longitude 0), it counts as a photo without a position" % self.filename)

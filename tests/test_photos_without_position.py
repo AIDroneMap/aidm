@@ -174,6 +174,77 @@ class TestNoGPSFix(PhotosTestCase):
                 self.assertEqual(compute_irradiance(photo) != 1.0, sun_counts)
 
 
+class TestAltitudeConfig(PhotosTestCase):
+    def opensfm_config(self):
+        self.set_up_opensfm()
+        return yaml.safe_load(self.read("opensfm", "config.yaml"))
+
+    def test_photo_without_position_keeps_altitude_alignment(self):
+        for place, tags in ((None, {}),
+                            (None, {"drone-dji_AbsoluteAltitude": 0}),
+                            (NO_FIX, {"drone-dji_AbsoluteAltitude": 0})):
+            with self.subTest(place=place, tags=tags):
+                self.new_project()
+                for i in range(8):
+                    self.photo("b%d.jpg" % i, ITALY, step=i)
+                self.photo("untagged.jpg", place, **tags)
+                cfg = self.opensfm_config()
+                self.assertIs(cfg.get("use_altitude_tag"), True)
+                self.assertEqual(cfg["align_method"], "auto")
+
+    def test_zero_altitude_share_uses_only_positioned_photos(self):
+        # 1 of 10 positioned photos has altitude 0 (10%), diluted to 1 of 25 overall (4%)
+        self.photo("b0.jpg", ITALY, **{"drone-dji_AbsoluteAltitude": 0})
+        for i in range(1, 10):
+            self.photo("b%d.jpg" % i, ITALY, step=i)
+        for i in range(15):
+            self.photo("u%d.jpg" % i, None, **{"drone-dji_AbsoluteAltitude": 160})
+        cfg = self.opensfm_config()
+        self.assertNotIn("use_altitude_tag", cfg)
+        self.assertEqual(cfg["align_method"], "orientation_prior")
+
+        # 1 of 20 positioned photos has altitude 0 (5%), pushed to 3 of 22 overall (13.6%)
+        self.new_project()
+        self.photo("b0.jpg", ITALY, **{"drone-dji_AbsoluteAltitude": 0})
+        for i in range(1, 20):
+            self.photo("b%d.jpg" % i, ITALY, step=i)
+        for i in range(2):
+            self.photo("u%d.jpg" % i, None, **{"drone-dji_AbsoluteAltitude": 0})
+        cfg = self.opensfm_config()
+        self.assertIs(cfg.get("use_altitude_tag"), True)
+        self.assertEqual(cfg["align_method"], "auto")
+
+    def test_positioned_photo_without_altitude_disables_altitude_alignment(self):
+        for i in range(8):
+            self.photo("b%d.jpg" % i, ITALY, step=i)
+        xmp = {"drone-dji:GimbalYawDegree": 90, "drone-dji:GimbalPitchDegree": -90,
+               "drone-dji:GimbalRollDegree": 0, "drone-dji:Latitude": ITALY[0],
+               "drone-dji:Longitude": ITALY[1]}
+        photo = load_photo(self.images, "no_alt.jpg", build_xmp_packet((xmp, {})), make_exif("DJI", "Example"))
+        self.assertTrue(photo.has_geo())
+        self.assertIsNone(photo.altitude)
+        cfg = self.opensfm_config()
+        self.assertNotIn("use_altitude_tag", cfg)
+        self.assertEqual(cfg["align_method"], "orientation_prior")
+
+    def test_all_positioned_photos_with_altitude_keep_altitude_alignment(self):
+        for i in range(8):
+            self.photo("b%d.jpg" % i, ITALY, step=i)
+        cfg = self.opensfm_config()
+        self.assertIs(cfg.get("use_altitude_tag"), True)
+        self.assertEqual(cfg["align_method"], "auto")
+
+    def test_job_without_any_position_disables_altitude_alignment(self):
+        for place in (None, NO_FIX):
+            with self.subTest(place=place):
+                self.new_project()
+                for i in range(8):
+                    self.photo("b%d.jpg" % i, place)
+                cfg = self.opensfm_config()
+                self.assertNotIn("use_altitude_tag", cfg)
+                self.assertEqual(cfg["align_method"], "orientation_prior")
+
+
 class TestLeftOutOfASplit(PhotosTestCase):
     def split(self, *options):
         """
