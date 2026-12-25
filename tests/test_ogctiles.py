@@ -50,7 +50,7 @@ class TestOgctiles(unittest.TestCase):
             ogctiles.build_textured_model(input_obj, output_path)
 
         self.assertFalse(os.path.exists(output_path))
-        self.assertTrue(any("tileset.json" in w and "float" in w and "16-bit" in w for w in warnings), warnings)
+        self.assertTrue(any(os.path.join(output_path, "tileset.json") in w and "reported no failure" in w for w in warnings), warnings)
         self.assertTrue(any(output_path in w and "Removing" in w for w in warnings), warnings)
 
     def test_next_start_rebuilds_after_missing_tileset(self):
@@ -91,8 +91,9 @@ class TestOgctiles(unittest.TestCase):
             ogctiles.build_3dtiles(args, tree, None, rerun=False)
             self.assertEqual(obj2tiles_calls, 2)
             self.assertTrue(os.path.isfile(tileset_path))
-            expected_reuse_warning = "OGC 3D Tiles model %s already generated" % model_dir
-            self.assertEqual(warnings.count(expected_reuse_warning), 2, warnings)
+            pointcloud_dir = os.path.join(tree.ogc_tiles, "pointcloud")
+            self.assertEqual(warnings, ["OGC 3D Tiles model %s already generated" % model_dir,
+                                        "OGC 3D Tiles point cloud %s already generated" % pointcloud_dir])
 
     def test_existing_partial_model_dir_is_rebuilt(self):
         tree, _ = self.make_tree()
@@ -197,7 +198,7 @@ class TestOgctiles(unittest.TestCase):
 
         self.assertFalse(os.path.exists(output_path))
         self.assertIn("Cannot build 3D tiles textured model: Obj2Tiles failed", warnings)
-        self.assertFalse(any("exit without writing it" in w for w in warnings), warnings)
+        self.assertFalse(any("reported no failure" in w for w in warnings), warnings)
 
 
 if __name__ == "__main__":
