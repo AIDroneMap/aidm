@@ -236,11 +236,32 @@ class OSFMContext:
 
                 data.save_reconstruction([merged])
 
+    def _has_invalid_tiff(self, list_path):
+        """Return True when image_list.txt names a .tif or .tiff file that is not a TIFF."""
+        invalid = False
+        with open(list_path) as f:
+            for line in f:
+                entry = line.strip()
+                if not entry:
+                    continue
+                photo_path = os.path.join(self.opensfm_project_path, entry)
+                if os.path.isfile(photo_path):
+                    try:
+                        get_image_size.check_tiff(photo_path)
+                    except get_image_size.NotATiffError as e:
+                        log.WARNING("%s will not be used: %s" % (os.path.basename(entry), str(e)))
+                        invalid = True
+        return invalid
+
     def setup(self, args, images_path, photos, reconstruction, append_config = [], rerun=False):
         """
         Setup a OpenSfM project
         """
         list_path = os.path.join(self.opensfm_project_path, 'image_list.txt')
+        if not rerun and io.file_exists(list_path) and self._has_invalid_tiff(list_path):
+            rerun = True
+            if self.journal is not None:
+                self.journal.keep_steps(lambda s: False)
 
         if rerun and io.dir_exists(self.opensfm_project_path):
             shutil.rmtree(self.opensfm_project_path)
@@ -643,18 +664,6 @@ class OSFMContext:
 
             if image_list is not None:
                 ds._set_image_list(image_list)
-
-            # The reader opens each of these paths with GDAL, which goes by
-            # content. A photo stays only when it is a TIFF file on disk.
-            for name, path in list(ds.image_files.items()):
-                try:
-                    if not os.path.isfile(path):
-                        raise get_image_size.NotATiffError("it is not a file")
-                    get_image_size.check_tiff(path)
-                except get_image_size.NotATiffError as e:
-                    log.WARNING("%s will not be used: %s" % (name, str(e)))
-                    del ds.image_files[name]
-            ds.image_list = [name for name in ds.image_list if name in ds.image_files]
 
             undistort.run_dataset(ds, "reconstruction.json", 
                                   0, None, "undistorted", imageFilter)

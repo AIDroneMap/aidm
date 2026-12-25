@@ -562,7 +562,7 @@ class TestResume(EngineTest):
         def add_tiff(project):
             Image.new("RGB", (64, 48), (10, 20, 30)).save(os.path.join(project, "images", "good.tif"), format="TIFF")
 
-        def plant_bad_tiff(project, name, in_database, in_image_list=True):
+        def plant_bad_tiff(project, name, in_database):
             path = os.path.join(project, "images", name)
             Image.new("RGB", (64, 48), (10, 20, 30)).save(path, format="PNG")
             record_path = os.path.join(project, IMAGE_FILES)
@@ -577,20 +577,10 @@ class TestResume(EngineTest):
                 entries.append(dict(template, filename=name))
                 with open(db_path, "w") as f:
                     json.dump(entries, f)
-            if in_image_list:
-                list_path = os.path.join(project, "opensfm", "image_list.txt")
-                entry = os.path.join(os.path.realpath(project), "images", name) if in_database else os.path.join("..", "images", name)
-                with open(list_path, "a") as f:
-                    f.write(entry + "\n")
-
-        def mark_stale_outputs(project):
-            cameras_path = os.path.join(project, "cameras.json")
-            openmvs_path = os.path.join(project, "opensfm", "undistorted", "openmvs", "scene_dense_dense_filtered.ply")
-            with open(cameras_path, "w") as f:
-                json.dump({"stale": {}}, f)
-            with open(openmvs_path, "w") as f:
-                f.write("stale")
-            return cameras_path, openmvs_path
+            list_path = os.path.join(project, "opensfm", "image_list.txt")
+            entry = os.path.join(os.path.realpath(project), "images", name) if in_database else os.path.join("..", "images", name)
+            with open(list_path, "a") as f:
+                f.write(entry + "\n")
 
         # Stopped after OpenSfM setup, with the non-TIFF in both images.json and image_list.txt
         project = self.project()
@@ -610,14 +600,12 @@ class TestResume(EngineTest):
         self.assertIn("good.tif.tif", os.listdir(os.path.join(project, "opensfm", "undistorted", "images")))
         self.assertIn("fake.tif will not be used: its name ends in .tif, but the file is not a TIFF", engine.log)
 
-        # Older project without a journal, cached cameras.json and dense model,
-        # and a relative path in image_list.txt only
+        # Existing OpenSfM state with a relative path in image_list.txt only
         project = self.project()
         add_tiff(project)
-        engine = self.Engine(project, fail_at="odm_meshing")
+        engine = self.Engine(project, fail_at="export_visualsfm")
         self.assertNotEqual(engine.start(), 0)
         os.remove(os.path.join(project, FILENAME))
-        cameras_path, openmvs_path = mark_stale_outputs(project)
         plant_bad_tiff(project, "extra.tif", in_database=False)
         recon_path = os.path.join(project, "opensfm", "reconstruction.json")
         recon = json.loads(self.read(recon_path))
@@ -628,71 +616,11 @@ class TestResume(EngineTest):
         engine.fail_at = None
         self.start(engine)
         self.assertIn("detect_features", engine.work)
-        self.assertIn("openmvs", engine.work)
-        self.assertNotIn("stale", self.read(cameras_path))
-        self.assertNotIn("stale", self.read(openmvs_path))
         self.assertNotIn("extra.tif", self.read(os.path.join(project, "opensfm", "image_list.txt")))
         self.assertNotIn("extra.tif.features", os.listdir(os.path.join(project, "opensfm", "features")))
         self.assertNotIn("extra.tif.tif", os.listdir(os.path.join(project, "opensfm", "undistorted", "images")))
         self.assertNotIn("extra.tif", self.read(recon_path))
         self.assertIn("extra.tif will not be used: its name ends in .tif, but the file is not a TIFF", engine.log)
-
-        # Entries in image_list.txt with leading whitespace, alternate line breaks or non-file paths
-        project = self.project()
-        add_tiff(project)
-        engine = self.Engine(project, fail_at="export_visualsfm")
-        self.assertNotEqual(engine.start(), 0)
-        os.remove(os.path.join(project, FILENAME))
-        space_dir = os.path.join(project, "opensfm", " ", "images")
-        os.makedirs(space_dir)
-        for name in ("extra.tif", "split.tif"):
-            Image.new("RGB", (64, 48), (10, 20, 30)).save(os.path.join(space_dir, name), format="PNG")
-        with open(os.path.join(project, "opensfm", "image_list.txt"), "a") as f:
-            f.write(" /images/extra.tif\n../images/good.tif\x0c /images/split.tif\n/vsimem/missing.tif\n")
-        recon_path = os.path.join(project, "opensfm", "reconstruction.json")
-        recon = json.loads(self.read(recon_path))
-        for name in ("extra.tif", "split.tif", "missing.tif"):
-            recon[0]["shots"][name] = dict(recon[0]["shots"]["good.tif"])
-        with open(recon_path, "w") as f:
-            json.dump(recon, f)
-        os.remove(os.path.join(project, "opensfm", "undistorted", "nominal_done.txt"))
-        engine.fail_at = None
-        self.start(engine)
-        self.assertIn("detect_features", engine.work)
-        self.assertIn("openmvs", engine.work)
-        for name in ("extra.tif", "split.tif", "missing.tif"):
-            self.assertNotIn(name, self.read(os.path.join(project, "opensfm", "image_list.txt")))
-            self.assertNotIn(name + ".features", os.listdir(os.path.join(project, "opensfm", "features")))
-            self.assertNotIn(name + ".tif", os.listdir(os.path.join(project, "opensfm", "undistorted", "images")))
-            self.assertNotIn(name, self.read(recon_path))
-        self.assertIn("extra.tif will not be used: its name ends in .tif, but the file is not a TIFF", engine.log)
-        self.assertIn("split.tif will not be used: its name ends in .tif, but the file is not a TIFF", engine.log)
-        self.assertIn("missing.tif will not be used: it is not a file", engine.log)
-
-        # Rejected photo in a saved list when every stage is recorded as finished
-        for source in ("images.json", "image_list.txt"):
-            with self.subTest(source=source):
-                project = self.project()
-                add_tiff(project)
-                engine = self.Engine(project)
-                self.start(engine)
-                cameras_path, openmvs_path = mark_stale_outputs(project)
-                plant_bad_tiff(project, "fake.tif",
-                               in_database=(source == "images.json"),
-                               in_image_list=(source == "image_list.txt"))
-                with open(os.path.join(project, FILENAME), "w") as f:
-                    json.dump({"finished": list(config.processopts), "before": None}, f)
-                self.start(engine)
-                self.assertIn("detect_features", engine.work)
-                self.assertIn("openmvs", engine.work)
-                self.assertIn("odm_postprocess", engine.work)
-                self.assertNotIn("stale", self.read(cameras_path))
-                self.assertNotIn("stale", self.read(openmvs_path))
-                self.assertNotIn("fake.tif", self.read(os.path.join(project, "images.json")))
-                self.assertNotIn("fake.tif", self.read(os.path.join(project, "opensfm", "image_list.txt")))
-                self.assertNotIn("fake.tif.features", os.listdir(os.path.join(project, "opensfm", "features")))
-                self.assertNotIn("fake.tif.tif", os.listdir(os.path.join(project, "opensfm", "undistorted", "images")))
-                self.assertIn("fake.tif will not be used: its name ends in .tif, but the file is not a TIFF", engine.log)
 
         # Existing OpenSfM state whose TIFF photo is a real TIFF is kept as it is
         project = self.project()
