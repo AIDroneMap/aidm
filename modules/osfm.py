@@ -246,7 +246,7 @@ class OSFMContext:
 
             # check 0 altitude images percentage when has_alt is True
             if has_alt and num_zero_alt / num_gps > 0.05:
-                log.WARNING("More than 5% of images have zero altitude, this might be an indicator that the images have no altitude information")
+                log.WARNING("More than 5% of images with a position have zero altitude, this might be an indicator that the images have no altitude information")
                 has_alt = False
 
             # check for image_groups.txt (split-merge)
