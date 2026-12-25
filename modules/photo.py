@@ -408,25 +408,8 @@ class ODM_Photo:
                 if 'Image BitsPerSample' in tags:
                     self.bits_per_sample = self.int_value(tags['Image BitsPerSample'])
 
-                if 'EXIF DateTimeOriginal' in tags:
-                    str_time = tags['EXIF DateTimeOriginal'].values
-                    utc_time = datetime.strptime(str_time, "%Y:%m:%d %H:%M:%S")
-                    subsec = 0
-                    if 'EXIF SubSecTime' in tags:
-                        subsec = self.int_value(tags['EXIF SubSecTime'])
-                    negative = 1.0
-                    if subsec < 0:
-                        negative = -1.0
-                        subsec *= -1.0
-                    subsec = float('0.{}'.format(int(subsec)))
-                    subsec *= negative
-                    ms = subsec * 1e3
-                    utc_time += timedelta(milliseconds = ms)
-                    # Ensure utc_time is timezone-aware
-                    if utc_time.tzinfo is None:
-                        utc_time = utc_time.replace(tzinfo=timezone.utc)
-                    self.utc_time = utc_time.timestamp() * 1000.0
-                
+                self.read_capture_time(tags)
+
                 if 'MakerNote SpeedX' in tags and \
                     'MakerNote SpeedY' in tags and \
                     'MakerNote SpeedZ' in tags:
@@ -623,7 +606,8 @@ class ODM_Photo:
                 else:
                     self.set_attr_from_xmp_tag('gps_xy_stddev', merged_xtags, [
                         'Camera:GPSXYAccuracy',
-                        'GPSXYAccuracy'
+                        'GPSXYAccuracy',
+                        'exifEX:GPSHPositioningError' # Skydio X10
                     ], float)
                     self.set_attr_from_xmp_tag('gps_z_stddev', merged_xtags, [
                         'Camera:GPSZAccuracy',
@@ -674,6 +658,31 @@ class ODM_Photo:
         self.compute_focal(tags, merged_xtags)
         self.drop_position_without_fix()
         self.compute_opk()
+
+    def read_capture_time(self, tags):
+        """
+        Set utc_time from the EXIF tags.
+
+        Skydio drones write only the digitized time. A photo that does not
+        name the time zone of its camera counts as taken in UTC.
+        """
+        name = next((n for n in ('Original', 'Digitized') if 'EXIF DateTime' + n in tags), None)
+        if name is None:
+            return
+        utc_time = datetime.strptime(tags['EXIF DateTime' + name].values, "%Y:%m:%d %H:%M:%S").replace(tzinfo=timezone.utc)
+
+        # The digits after the decimal point: "02" is 0.02 seconds
+        subsec = re.match(r'\s*(-?)(\d+)', str(tags['EXIF SubSecTime'].values)) if 'EXIF SubSecTime' in tags else None
+        if subsec:
+            utc_time += timedelta(seconds=float('%s0.%s' % subsec.groups()))
+
+        # Blank when the camera does not know its time zone
+        offset = re.match(r'([+-])(\d\d):(\d\d)', str(tags['EXIF OffsetTime' + name].values)) if 'EXIF OffsetTime' + name in tags else None
+        if offset:
+            sign, hours, minutes = offset.groups()
+            utc_time -= int(sign + '1') * timedelta(hours=int(hours), minutes=int(minutes))
+
+        self.utc_time = utc_time.timestamp() * 1000.0
 
     def read_gimbal_angles(self, xtags):
         """

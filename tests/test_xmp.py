@@ -1,3 +1,4 @@
+import datetime
 import io
 import math
 import os
@@ -172,6 +173,7 @@ XMP_NAMESPACES = (
     'xmlns:drone-dji="http://www.dji.com/drone-dji/1.0/" '
     'xmlns:Camera="http://pix4d.com/camera/1.0/" '
     'xmlns:drone-skydio="https://www.skydio.com/drone-skydio/1.0/" '
+    'xmlns:exifEX="http://cipa.jp/exif/1.0/" '
     'xmlns:tiff="http://ns.adobe.com/tiff/1.0/" '
     'xmlns:aux="http://ns.adobe.com/exif/1.0/aux/"'
 )
@@ -596,6 +598,56 @@ class TestXmpNormalization(unittest.TestCase):
         photo = load_photo(self.tmpdir.name, 'empty_rtk_lon.jpg', xmp, exif)
         self.assertAlmostEqual(photo.gps_xy_stddev, 1.0)
         self.assertAlmostEqual(photo.gps_z_stddev, 2.0)
+
+    def test_exif_positioning_error_sets_accuracy(self):
+        # In meters, as a Skydio X10 writes it
+        tag = {'exifEX:GPSHPositioningError': '1500/1000'}
+        for form, block in (('attributes', (tag, {})), ('elements', ({}, tag))):
+            with self.subTest(form=form):
+                photo = load_photo(self.tmpdir.name, 'hpe.jpg', build_xmp_packet(block), make_exif('Skydio', 'X10'))
+                self.assertEqual(photo.gps_xy_stddev, 3.0)
+                self.assertIsNone(photo.gps_z_stddev)
+                self.assertEqual(photo.get_gps_dop(), (3.0, 3.0))
+
+    def test_camera_accuracy_wins_over_the_positioning_error(self):
+        tags = {'exifEX:GPSHPositioningError': '1.5', 'Camera:GPSXYAccuracy': '0.5'}
+        photo = load_photo(self.tmpdir.name, 'both.jpg', build_xmp_packet((tags, {})), make_exif('Skydio', 'X10'))
+        self.assertEqual(photo.gps_xy_stddev, 1.0)
+
+
+class TestCaptureTime(unittest.TestCase):
+    NOON = datetime.datetime(2026, 6, 1, 12, tzinfo=datetime.timezone.utc).timestamp() * 1000
+    HOUR = 3600 * 1000
+
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmpdir.cleanup)
+
+    def time(self, **tags):
+        exif = make_exif('Example', 'Example')
+        exif['Exif'] = {getattr(piexif.ExifIFD, name): value.encode() for name, value in tags.items()}
+        return load_photo(self.tmpdir.name, 'time.jpg', build_xmp_packet(({}, {})), exif).utc_time
+
+    def test_fraction_of_a_second(self):
+        for digits, milliseconds in (('02', 20), ('2', 200), ('20', 200), ('350675', 350.675), ('000000000', 0),
+                                     ('5  ', 500), ('-25', -250), ('', 0), ('  ', 0)):
+            with self.subTest(digits=digits):
+                self.assertAlmostEqual(self.time(DateTimeOriginal='2026:06:01 12:00:00', SubSecTime=digits),
+                                       self.NOON + milliseconds, places=2)
+
+    def test_time_zone_of_the_camera(self):
+        for offset, hours in (('+02:00', -2), ('-05:30', 5.5), ('+00:00', 0), ('   :  ', 0), ('', 0)):
+            with self.subTest(offset=offset):
+                self.assertEqual(self.time(DateTimeOriginal='2026:06:01 12:00:00', OffsetTimeOriginal=offset),
+                                 self.NOON + hours * self.HOUR)
+
+    def test_digitized_time_counts_without_an_original_time(self):
+        digitized = {'DateTimeDigitized': '2026:06:01 13:00:00', 'OffsetTimeDigitized': '+01:00'}
+        self.assertEqual(self.time(**digitized), self.NOON)
+        self.assertEqual(self.time(DateTimeOriginal='2026:06:01 12:00:00', **digitized), self.NOON)
+
+    def test_no_capture_time(self):
+        self.assertIsNone(self.time())
 
 
 # One place in each quadrant of the globe, and one at 90 degrees west
