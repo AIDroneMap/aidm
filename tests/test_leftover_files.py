@@ -1,6 +1,7 @@
 import argparse
 import contextlib
 import io
+import json
 import os
 import stat
 import sys
@@ -8,6 +9,7 @@ import tempfile
 import unittest
 
 from modules import config, context, types
+from modules.journal import FILENAME as JOURNAL_FILENAME
 from stages.mvstex import ODMMvsTexStage, remove_old_textures
 from stages.odm_app import ODMApp, find_earlier_run_outputs
 
@@ -218,11 +220,14 @@ class TestEarlierRunOutputs(unittest.TestCase):
     def test_ticket_270_dtm_and_tiles_removed(self):
         self._populate_standard_results()
         _touch(os.path.join(self.project, "odm_dem", "dtm.tif"))
+        _touch(os.path.join(self.project, "odm_dem", "dtm.preview.tif.aux.xml"))
         _touch(os.path.join(self.project, "dsm_tiles", "19", "1", "2.png"))
         _touch(os.path.join(self.project, "dsm_tiles", "19", "1", "3.png"))
         _touch(os.path.join(self.project, "dtm_tiles", "19", "1", "2.png"))
         _touch(os.path.join(self.project, "orthophoto_tiles", "19", "1", "2.png"))
         _touch(os.path.join(self.project, "orthophoto_tiles", "19", "1", "3.png"))
+        _touch(os.path.join(self.project, "opensfm", "stats", "dtm.png"))
+        _touch(os.path.join(self.project, "opensfm", "stats", "dtm.png.aux.xml"))
 
         # Rerunning with --dsm only, without --dtm or --tiles
         args = _parse_args(self.project, ["--dsm"])
@@ -232,12 +237,21 @@ class TestEarlierRunOutputs(unittest.TestCase):
             "dsm_tiles/",
             "dtm_tiles/",
             "orthophoto_tiles/",
+            "odm_dem/dtm.preview.tif.aux.xml",
+            "opensfm/stats/dtm.png",
+            "opensfm/stats/dtm.png.aux.xml",
         ])
         # Nothing is deleted
-        self.assertTrue(os.path.isfile(os.path.join(self.project, "odm_dem", "dtm.tif")))
-        self.assertTrue(os.path.isfile(os.path.join(self.project, "dsm_tiles", "19", "1", "2.png")))
-        self.assertTrue(os.path.isfile(os.path.join(self.project, "dtm_tiles", "19", "1", "2.png")))
-        self.assertTrue(os.path.isfile(os.path.join(self.project, "orthophoto_tiles", "19", "1", "2.png")))
+        for rel in (
+            "odm_dem/dtm.tif",
+            "odm_dem/dtm.preview.tif.aux.xml",
+            "dsm_tiles/19/1/2.png",
+            "dtm_tiles/19/1/2.png",
+            "orthophoto_tiles/19/1/2.png",
+            "opensfm/stats/dtm.png",
+            "opensfm/stats/dtm.png.aux.xml",
+        ):
+            self.assertTrue(os.path.isfile(os.path.join(self.project, rel)), rel)
 
     def test_kept_results_and_user_files_not_named(self):
         self._populate_standard_results()
@@ -252,6 +266,10 @@ class TestEarlierRunOutputs(unittest.TestCase):
         _touch(os.path.join(self.project, "odm_orthophoto", "notes.txt"))
         _touch(os.path.join(self.project, "odm_texturing", "notes.txt"))
         _touch(os.path.join(self.project, "odm_texturing_25d", "notes.txt"))
+        _touch(os.path.join(self.project, "dsm_tiles", "notes.txt"))
+        _touch(os.path.join(self.project, "dsm_tiles", "19", "1", "notes.txt"))
+        _touch(os.path.join(self.project, "dtm_tiles", "notes.txt"))
+        _touch(os.path.join(self.project, "orthophoto_tiles", "notes.txt"))
 
         args = _parse_args(self.project, ["--skip-orthophoto", "--skip-3dmodel"])
         self.assertEqual(find_earlier_run_outputs(args, self._outputs()), [])
@@ -323,7 +341,10 @@ class TestEarlierRunOutputs(unittest.TestCase):
         ])
 
         args_auto_boundary = _parse_args(self.project, ["--dsm", "--crop", "0", "--auto-boundary"])
-        self.assertEqual(find_earlier_run_outputs(args_auto_boundary, self._outputs()), [])
+        self.assertEqual(find_earlier_run_outputs(args_auto_boundary, self._outputs()), [
+            "odm_dem/dsm.original.tif",
+            "odm_orthophoto/odm_orthophoto.original.tif",
+        ])
 
         args_opt = _parse_args(self.project, ["--dsm", "--crop", "3", "--optimize-disk-space"])
         self.assertEqual(find_earlier_run_outputs(args_opt, self._outputs()), [
@@ -443,6 +464,85 @@ class TestEarlierRunOutputs(unittest.TestCase):
         self.assertIn("dtm_tiles/ is left from an earlier run and was not made with these options.", out)
         self.assertTrue(os.path.isfile(os.path.join(self.project, "odm_dem", "dtm.tif")))
         self.assertTrue(os.path.isfile(os.path.join(self.project, "dtm_tiles", "19", "0", "0.png")))
+
+    def _warning_messages(self, project_path):
+        with open(os.path.join(project_path, "log.json"), encoding="utf-8") as f:
+            data = json.load(f)
+        return [
+            msg["message"]
+            for stage in data["stages"]
+            for msg in stage["messages"]
+            if msg["type"] == "warning"
+        ]
+
+    def test_cli_detects_previous_run_from_options_and_journal(self):
+        from resume_engine import Engine, make_project
+
+        # First run in a new project folder logs no earlier-run warning
+        project = make_project(os.path.join(self.tmp.name, "cli_project"))
+        engine = Engine(project)
+        self.assertEqual(engine.start("--dtm", "--tiles"), 0)
+        self.assertFalse(any("left from an earlier run" in m for m in self._warning_messages(project)))
+
+        # Place leftover files from the earlier --dtm --tiles run
+        leftovers = [
+            "odm_dem/dtm.tif",
+            "odm_dem/dtm.preview.tif.aux.xml",
+            "dsm_tiles/19/1/2.png",
+            "dtm_tiles/19/1/2.png",
+            "orthophoto_tiles/19/1/2.png",
+            "opensfm/stats/dtm.png.aux.xml",
+        ]
+        for rel in leftovers:
+            _touch(os.path.join(project, rel))
+        _touch(os.path.join(project, "odm_dem", "user_note.txt"))
+
+        # Rerun through run.py with options.json present and --dtm --tiles removed
+        self.assertEqual(engine.start("--dsm"), 0)
+        warnings = self._warning_messages(project)
+        for expected in (
+            "odm_dem/dtm.tif",
+            "odm_dem/dtm.preview.tif.aux.xml",
+            "dsm_tiles/",
+            "dtm_tiles/",
+            "orthophoto_tiles/",
+            "opensfm/stats/dtm.png.aux.xml",
+        ):
+            self.assertIn(
+                "%s is left from an earlier run and was not made with these options." % expected,
+                warnings,
+            )
+        self.assertFalse(any("odm_dem/dsm.tif" in m for m in warnings))
+        self.assertFalse(any("user_note.txt" in m for m in warnings))
+        for rel in leftovers:
+            self.assertTrue(os.path.isfile(os.path.join(project, rel)), rel)
+
+        # Remove options.json and leave an unfinished journal; run.py must still detect the earlier run
+        opts_path = os.path.join(project, "options.json")
+        with open(opts_path, encoding="utf-8") as f:
+            saved_opts = json.load(f)
+        os.remove(opts_path)
+        journal_state = {
+            "options": saved_opts,
+            "before": None,
+            "finished": config.processopts[:-1],
+            "rerun": [],
+            "stale": [],
+            "stage": "odm_postprocess",
+            "steps_of": None,
+            "steps": [],
+            "split_input": None,
+        }
+        with open(os.path.join(project, JOURNAL_FILENAME), "w", encoding="utf-8") as f:
+            json.dump(journal_state, f)
+
+        self.assertEqual(engine.start("--dsm"), 0)
+        journal_warnings = self._warning_messages(project)
+        self.assertIn(
+            "odm_dem/dtm.tif is left from an earlier run and was not made with these options.",
+            journal_warnings,
+        )
+        self.assertTrue(os.path.isfile(os.path.join(project, "odm_dem", "dtm.tif")))
 
 
 if __name__ == "__main__":

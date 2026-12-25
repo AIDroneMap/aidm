@@ -1,4 +1,4 @@
-import os, traceback, sys
+import os, re, traceback, sys
 
 from modules import context
 from modules import types
@@ -41,12 +41,28 @@ ORTHOPHOTO_OUTPUT_FILES = (
 )
 
 
+TILE_FILE_RE = re.compile(r"^\d+\.png$")
+
+
 def _dir_has_entries(path):
     try:
         with os.scandir(path) as entries:
             return any(True for _ in entries)
     except OSError:
         return False
+
+
+def _has_tile_outputs(path):
+    """True if path holds a <z>/<x>/<y>.png tile written by StaticTiler."""
+    if not os.path.isdir(path):
+        return False
+    for root, _, files in os.walk(path):
+        rel = os.path.relpath(root, path)
+        parts = rel.split(os.sep)
+        if len(parts) == 2 and all(p.isdigit() for p in parts):
+            if any(TILE_FILE_RE.match(name) for name in files):
+                return True
+    return False
 
 
 def _has_texturing_outputs(path):
@@ -80,13 +96,14 @@ def find_earlier_run_outputs(args, outputs):
     submodel_run = is_submodel(tree.opensfm)
     is_georef = reconstruction is not None and reconstruction.is_georeferenced()
     has_gcp = reconstruction is not None and reconstruction.has_gcp()
-    has_crop = (
+    has_bounds = (
         args.crop > 0
         or bool(args.boundary)
         or 'boundary' in outputs
         or (is_georef and bool(args.auto_boundary))
     )
-    keep_original = has_crop and not args.optimize_disk_space
+    # DEM and orthophoto cropping require --crop or --boundary, not --auto-boundary alone
+    keep_original = (args.crop > 0 or bool(args.boundary)) and not args.optimize_disk_space
 
     makes_pc = (not is_large) or args.merge in ('all', 'pointcloud')
     makes_dem_stage = (not is_large) or args.merge in ('all', 'dem')
@@ -142,8 +159,8 @@ def find_earlier_run_outputs(args, outputs):
     check_dir(makes_pc and args.pc_ept, tree.entwine_pointcloud)
     check_file(makes_pc and args.pc_copc, io.related_file_path(tree.odm_georeferencing_model_laz, postfix=".copc"))
 
-    check_file(is_large or (is_georef and has_crop), tree.path("odm_georeferencing", "odm_georeferenced_model.bounds.gpkg"))
-    check_file(not is_large and is_georef and has_crop, tree.path("odm_georeferencing", "odm_georeferenced_model.bounds.geojson"))
+    check_file(is_large or (is_georef and has_bounds), tree.path("odm_georeferencing", "odm_georeferenced_model.bounds.gpkg"))
+    check_file(not is_large and is_georef and has_bounds, tree.path("odm_georeferencing", "odm_georeferenced_model.bounds.geojson"))
 
     makes_align = (not is_large) and (tree.odm_align_file is not None)
     check_file(makes_align, tree.odm_georeferencing_alignment_matrix)
@@ -156,8 +173,8 @@ def find_earlier_run_outputs(args, outputs):
     check_file(makes_dtm, tree.path("odm_dem", "dtm.tif"))
     check_file(not is_large and makes_dtm and args.dem_euclidean_map, tree.path("odm_dem", "dtm.euclideand.tif"))
     check_file(makes_dtm and keep_original, tree.path("odm_dem", "dtm.original.tif"))
-    check_dir(makes_dsm and args.tiles, tree.path("dsm_tiles"))
-    check_dir(makes_dtm and args.tiles, tree.path("dtm_tiles"))
+    check_dir(makes_dsm and args.tiles, tree.path("dsm_tiles"), _has_tile_outputs)
+    check_dir(makes_dtm and args.tiles, tree.path("dtm_tiles"), _has_tile_outputs)
 
     # Orthophoto and orthophoto tiles
     if not makes_ortho:
@@ -174,13 +191,17 @@ def find_earlier_run_outputs(args, outputs):
         check_file(makes_cutline_rasters, os.path.join(tree.odm_orthophoto, "odm_orthophoto_cut.tif"))
         check_file(makes_cutline_rasters, os.path.join(tree.odm_orthophoto, "odm_orthophoto_feathered.tif"))
         check_file(is_georef and keep_original, os.path.join(tree.odm_orthophoto, "odm_orthophoto.original.tif"))
-    check_dir(makes_ortho and is_georef and args.tiles, tree.orthophoto_tiles)
+    check_dir(makes_ortho and is_georef and args.tiles, tree.orthophoto_tiles, _has_tile_outputs)
 
     # Report
     check_file(makes_report, os.path.join(tree.odm_report, "report.pdf"))
     check_file(makes_report, os.path.join(tree.odm_report, "stats.json"))
+    check_file(makes_report and args.dsm, tree.path("odm_dem", "dsm.preview.tif.aux.xml"))
+    check_file(makes_report and args.dtm, tree.path("odm_dem", "dtm.preview.tif.aux.xml"))
     check_file(makes_report and args.dsm, tree.path("opensfm", "stats", "dsm.png"))
+    check_file(makes_report and args.dsm, tree.path("opensfm", "stats", "dsm.png.aux.xml"))
     check_file(makes_report and args.dtm, tree.path("opensfm", "stats", "dtm.png"))
+    check_file(makes_report and args.dtm, tree.path("opensfm", "stats", "dtm.png.aux.xml"))
 
     # 3D Tiles
     check_dir(bool(getattr(args, '3d_tiles', False)), tree.ogc_tiles)
