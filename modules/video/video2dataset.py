@@ -575,7 +575,11 @@ def get_ffmpeg(version = '7.0.2'):
 
     try:
         with tempfile.TemporaryDirectory(prefix="ffmpeg-", dir=base_dir) as tmp_dir:
-            downloaded_file = download(url, tmp_dir, progress_callback=callback)
+            try:
+                downloaded_file = download(url, tmp_dir, progress_callback=callback)
+            except Exception as e:
+                log.WARNING("Cannot download %s: %s" % (url, str(e)))
+                return None
 
             actual_sha256 = _sha256_file(downloaded_file)
             if actual_sha256 != expected_sha256:
@@ -596,5 +600,5 @@ def get_ffmpeg(version = '7.0.2'):
             os.replace(tmp_bin, ffmpeg_bin)
         return ffmpeg_bin
     except Exception as e:
-        log.WARNING("Cannot download %s: %s" % (url, str(e)))
+        log.WARNING("Cannot install ffmpeg from %s: %s" % (url, str(e)))
         return None

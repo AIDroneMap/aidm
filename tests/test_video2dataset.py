@@ -17,6 +17,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
+from modules.video import video2dataset
 from modules.video.video2dataset import (
     FFMPEG_DOWNLOADS,
     ISO_BMFF_BOX_TYPES,
@@ -572,15 +573,23 @@ class TestVideoContainerCheck(unittest.TestCase):
 
     def test_extract_subtitles_matches_direct_ffmpeg(self):
         fake_module = os.path.join(self.root, "modules", "video", "video2dataset.py")
-        warnings = []
+        real_download = video2dataset.download
+        download_error = []
+
+        def tracked_download(*args, **kwargs):
+            try:
+                return real_download(*args, **kwargs)
+            except Exception as exc:
+                download_error.append(exc)
+                raise
+
         with mock.patch("modules.video.video2dataset.__file__", fake_module), \
-             mock.patch("modules.video.video2dataset.log.WARNING", side_effect=warnings.append):
+             mock.patch("modules.video.video2dataset.download", side_effect=tracked_download):
             ffmpeg_bin = get_ffmpeg()
         if ffmpeg_bin is None:
-            joined = "; ".join(warnings)
-            if "Cannot download" in joined:
-                self.skipTest("FFmpeg download unreachable: " + joined)
-            self.fail("get_ffmpeg failed: " + joined)
+            if download_error:
+                self.skipTest("FFmpeg download failed: %s" % download_error[0])
+            self.fail("get_ffmpeg failed after download")
 
         src_mp4 = os.path.join(self.root, "sub_src.mp4")
         src_mov = os.path.join(self.root, "sub_src.mov")
