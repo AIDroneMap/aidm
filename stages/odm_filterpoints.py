@@ -1,3 +1,4 @@
+import math
 import os
 
 from modules import log
@@ -39,20 +40,10 @@ class ODMFilterPoints(types.ODM_Stage):
 
             filter_boundary = boundary_offset(outputs.get('boundary'), reconstruction.get_proj_offset())
             limit_distance = None
-            min_height = None
             flight_height = None
-            # Without georeferencing the scale of the model is unknown
-            if reconstruction.is_georeferenced():
+            if filter_boundary is None and reconstruction.is_georeferenced():
                 flight_height = gsd.opensfm_reconstruction_flight_height(tree.opensfm_reconstruction)
-            if flight_height is not None:
-                # In a coordinate system in feet the cameras stand at a height in feet above
-                # sparse points in meters, and the two cannot be compared
-                if reconstruction.georef.is_in_meters():
-                    # A few sparse points can lie deep below the ground, so the lowest one is no measure of it
-                    ground_height = gsd.opensfm_reconstruction_height_percentile(tree.opensfm_reconstruction, 1)
-                    min_height = ground_height - max(OUTLIER_DEPTH_MIN_METERS, OUTLIER_DEPTH_HEIGHT_FACTOR * flight_height)
-
-                if filter_boundary is None:
+                if flight_height is not None:
                     limit_distance = max(OUTLIER_DISTANCE_MIN_METERS, OUTLIER_DISTANCE_HEIGHT_FACTOR * flight_height)
                     filter_boundary = compute_boundary_from_shots(tree.opensfm_reconstruction, limit_distance)
                     if filter_boundary is not None:
@@ -68,7 +59,7 @@ class ODMFilterPoints(types.ODM_Stage):
                                 sample_radius=args.pc_sample,
                                 boundary=filter_boundary,
                                 max_concurrency=args.max_concurrency,
-                                min_height=min_height)
+                                min_height=self.height_limit(reconstruction, tree.opensfm_reconstruction, flight_height))
             
             # Quick check
             info = point_cloud.ply_info(tree.filtered_point_cloud)
@@ -82,6 +73,29 @@ class ODMFilterPoints(types.ODM_Stage):
         else:
             log.WARNING('Found a valid point cloud file in: %s' %
                             tree.filtered_point_cloud)
+
+    def height_limit(self, reconstruction, reconstruction_json, flight_height=None):
+        """
+        Height below which a point is a stray one, or None when there is no limit.
+        A job runs without the limit when it cannot be worked out.
+        :param flight_height the flight height, when the caller has it already
+        """
+        try:
+            # Without georeferencing the scale of the model is unknown
+            if not reconstruction.is_georeferenced() or not reconstruction.georef.is_in_meters():
+                return None
+            if flight_height is None:
+                flight_height = gsd.opensfm_reconstruction_flight_height(reconstruction_json)
+            if flight_height is None:
+                return None
+
+            # A few sparse points can lie deep below the ground, so the lowest one is no measure of it
+            ground_height = gsd.opensfm_reconstruction_height_percentile(reconstruction_json, 1)
+            limit = ground_height - max(OUTLIER_DEPTH_MIN_METERS, OUTLIER_DEPTH_HEIGHT_FACTOR * flight_height)
+            return limit if math.isfinite(limit) else None
+        except Exception as e:
+            log.WARNING("Cannot work out the height limit, going on without it: %s" % str(e))
+            return None
 
     def pass_over(self, args, outputs):
         self.compute_boundary(args, outputs)

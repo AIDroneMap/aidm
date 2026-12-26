@@ -117,7 +117,10 @@ def filter(input_point_cloud, output_point_cloud, output_stats, standard_deviati
     if not os.path.exists(output_point_cloud):
         log.WARNING("{} not found, filtering has failed.".format(output_point_cloud))
     elif min_height is not None:
-        cut_below(output_point_cloud, output_stats, min_height)
+        try:
+            cut_below(output_point_cloud, output_stats, min_height)
+        except Exception as e:
+            log.WARNING("Cannot apply the height limit, going on without it: %s" % str(e))
 
 
 # Points read at a time from a filtered point cloud
@@ -151,7 +154,8 @@ def cut_below(ply_file, stats_file, min_height):
     """
     Leave out the points of a filtered point cloud that lie below a height,
     and write the spacing of the other points to the statistics file.
-    Changes neither file when no point lies below the height.
+    Changes neither file when no point lies below the height, when fewer than
+    three points would remain, or when it fails.
     """
     count = 0
     below = 0
@@ -159,29 +163,42 @@ def cut_below(ply_file, stats_file, min_height):
         count += len(points)
         below += int(np.count_nonzero(points["z"] < min_height))
 
-    log.INFO("Height limit: left out %s of %s points, those below %.1f m" % (below, count, min_height))
+    remaining = count - below
+    if below > 0 and remaining < 3:
+        log.WARNING("Height limit not used: only %s of %s points are above %.1f m" % (remaining, count, min_height))
+        return
     if below == 0:
+        log.INFO("Height limit: left out 0 of %s points, those below %.1f m" % (count, min_height))
         return
 
     cut_file = ply_file + ".cut"
-    with open(cut_file, "wb") as out:
-        with open(ply_file, "rb") as f:
-            line = None
-            while line != b"end_header\n":
-                line = f.readline()
-                if line.startswith(b"element vertex "):
-                    line = b"element vertex %d\n" % (count - below)
-                out.write(line)
-        for points in read_filtered_ply(ply_file):
-            out.write(points[~(points["z"] < min_height)].tobytes())
-    os.replace(cut_file, ply_file)
+    cut_stats_file = stats_file + ".cut"
+    try:
+        with open(cut_file, "wb") as out:
+            with open(ply_file, "rb") as f:
+                line = None
+                while line != b"end_header\n":
+                    line = f.readline()
+                    if line.startswith(b"element vertex "):
+                        line = b"element vertex %d\n" % remaining
+                    out.write(line)
+            for points in read_filtered_ply(ply_file):
+                out.write(points[~(points["z"] < min_height)].tobytes())
 
-    if below < count:
         with open(stats_file) as f:
             stats = json.load(f)
-        stats["spacing"] = estimate_spacing(ply_file, count - below)
-        with open(stats_file, "w") as f:
+        stats["spacing"] = estimate_spacing(cut_file, remaining)
+        with open(cut_stats_file, "w") as f:
             json.dump(stats, f)
+
+        os.replace(cut_file, ply_file)
+        os.replace(cut_stats_file, stats_file)
+    finally:
+        for f in [cut_file, cut_stats_file]:
+            if os.path.exists(f):
+                os.remove(f)
+
+    log.INFO("Height limit: left out %s of %s points, those below %.1f m" % (below, count, min_height))
 
 
 def estimate_spacing(ply_file, count, samples=10000):
@@ -189,7 +206,7 @@ def estimate_spacing(ply_file, count, samples=10000):
     Estimate the spacing of a filtered point cloud the way FPCFilter does: the
     most frequent distance, in whole centimeters, from a point to the two
     nearest ones. FPCFilter divides their sum by three, and so does this.
-    :param count number of points in the file
+    :param count number of points in the file, three or more
     """
     def xyz(points):
         return np.column_stack([points["x"], points["y"], points["z"]])

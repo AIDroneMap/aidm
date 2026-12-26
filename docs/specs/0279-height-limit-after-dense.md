@@ -83,9 +83,22 @@ vertical frame and unit.
   no cloud is left half cut.
 - **Job without georeferencing.** The scale of the model is unknown, so there
   is no limit, as for the horizontal one.
-- **Coordinate system in feet**, from a ground control point file. The cameras
-  stand at a height in feet above the ground, while the heights of the sparse
-  points stay in meters. The two cannot be compared, so there is no limit.
+- **Coordinate system.** The `dataset` stage converts a ground control point
+  file in any system to WGS84 UTM, so the frame of a job is in meters. Only a
+  `coords.txt` written by hand can name another system. Its cameras and sparse
+  points can then have heights in different units
+  ([#326](https://github.com/AIDroneMap/aidm/issues/326)). There is no limit
+  when the system is not projected, when an axis is not in meters, or when the
+  unit cannot be told.
+
+## Failures
+
+The limit is a help, so it never stops a job.
+
+- When the limit cannot be worked out or applied, the log says so, and the
+  cloud and the statistics stay as `FPCFilter` wrote them.
+- When fewer than three points would remain, the limit is not used. The
+  spacing needs three points.
 
 ## Rejected
 
@@ -107,7 +120,8 @@ vineyard, but cut the top of the tower: points above 80 m fell from 2451 to
 - `tests/test_filterpoints.py` runs the stage with the real `FPCFilter`. A
   deep group goes and the statistics fit the rest, a cloud above the limit is
   byte for byte the output of `FPCFilter`, and a job without a flight height,
-  without georeferencing or in feet has no limit.
+  without georeferencing or in feet has no limit. A limit that fails, or that
+  would leave fewer than three points, changes nothing.
 - The smoke test runs the stage on real images.
 - The golden comparison of the release dry run checks that the cloud and the
   statistics of the golden input do not change.

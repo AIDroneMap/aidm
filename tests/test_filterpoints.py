@@ -9,6 +9,7 @@ from pyproj import CRS
 
 from modules import config
 from modules import gsd
+from modules import location
 from modules import point_cloud
 from modules import types
 from stages.odm_filterpoints import ODMFilterPoints
@@ -419,6 +420,72 @@ class TestFilterPointsOutlierLimit(unittest.TestCase):
                 extent, _, infos = self._run_stage(tmpdir, self.survey_points + self._deep_group(-60.0), **case)
                 self.assertEqual(extent['minz'], -60.0)
                 self.assertEqual(self._height_logs(infos), [])
+
+    def test_unit_of_the_coordinate_system(self):
+        shifted = "+proj=tmerc +lat_0=0 +lon_0=9 +k=0.9996 +x_0=1500000 +ellps=intl +no_defs "
+        cases = [
+            ("WGS84 UTM 32N", True),
+            (shifted + "+units=m +towgs84=-104.1,-49.1,-9.9,0.971,-2.917,0.714,-11.68", True),
+            (shifted + "+units=m +nadgrids=@null", True),
+            (shifted + "+units=us-ft +towgs84=1,2,3", False),
+            ("+proj=utm +zone=32 +datum=WGS84 +units=m +vunits=us-ft +no_defs", False),
+            ("EPSG:7405", True),   # compound, all in meters
+            ("EPSG:2229", False),  # feet
+            ("EPSG:4326", False),  # geographic
+            ("EPSG:4979", False),  # geographic, with heights in meters
+            ("EPSG:4978", False),  # geocentric
+        ]
+        for header, expected in cases:
+            with self.subTest(header=header):
+                self.assertIs(types.ODM_GeoRef(location.parse_srs_header(header), 0, 0).is_in_meters(), expected)
+        without_axes = mock.Mock(is_projected=True, axis_info=[])
+        self.assertIs(types.ODM_GeoRef(without_axes, 0, 0).is_in_meters(), False)
+
+    def test_control_points_in_feet_make_a_job_in_meters(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            gcp, coords, utm, geo = [os.path.join(tmpdir, n) for n in ("gcp.txt", "coords.txt", "utm.txt", "geo.txt")]
+            with open(gcp, "w") as f:
+                f.write("EPSG:2229\n6480000 1840000 300 10 10 a.jpg\n")
+            reconstruction = types.ODM_Reconstruction([mock.Mock(filename="a.jpg", band_name="RGB")])
+            georef = reconstruction.georeference_with_gcp(gcp, coords, utm, geo)
+        self.assertTrue(georef.is_in_meters())
+
+    def test_failing_height_limit_does_not_stop_the_job(self):
+        points = self.survey_points + self._deep_group(-60.0)
+        broken = {
+            "limit": (gsd, 'opensfm_reconstruction_height_percentile', {"side_effect": ValueError("no")}),
+            "limit is not a number": (gsd, 'opensfm_reconstruction_height_percentile', {"return_value": float("nan")}),
+            "spacing": (point_cloud, 'estimate_spacing', {"side_effect": OSError("disk full")}),
+        }
+        for name, (module, function, behavior) in broken.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmpdir, \
+                    mock.patch.object(module, function, **behavior):
+                self._run_stage(tmpdir, points, write_cloud=_write_dense_ply)
+                tree = types.ODM_Tree(tmpdir)
+                expected = self._filter_without_height_limit(tmpdir, 'expected', points, _write_dense_ply)
+                self.assertEqual((_read(tree.filtered_point_cloud), _read(tree.filtered_point_cloud_stats)), expected)
+                self.assertEqual(sorted(os.listdir(tree.odm_filterpoints)),
+                                 ["point_cloud.ply", "point_cloud_stats.json"])
+
+    def test_failing_flight_height_with_a_boundary_does_not_stop_the_job(self):
+        boundary = [(500000.0 + x, 5000000.0 + y) for x, y in
+                    ((-100, -100), (1000, -100), (1000, 1000), (-100, 1000), (-100, -100))]
+        with tempfile.TemporaryDirectory() as tmpdir, \
+                mock.patch.object(gsd, 'opensfm_reconstruction_flight_height', side_effect=ValueError("no")):
+            extent, _, _ = self._run_stage(tmpdir, self.survey_points + self._deep_group(-60.0),
+                                           initial_boundary=boundary)
+        self.assertEqual(extent['minz'], -60.0)
+
+    def test_height_limit_that_leaves_hardly_a_point_is_not_used(self):
+        # Without the statistical filter, so that the points above the limit stay
+        for above in (0, 1, 2, 3):
+            with self.subTest(above=above), tempfile.TemporaryDirectory() as tmpdir:
+                self._run_stage(tmpdir, self.survey_points[:above] + self._deep_group(-60.0),
+                                extra_args=['--pc-filter', '0'])
+                tree = types.ODM_Tree(tmpdir)
+                self.assertEqual(point_cloud.ply_info(tree.filtered_point_cloud)['vertex_count'],
+                                 3 if above == 3 else 200 + above)
+                self.assertTrue(0 < json.loads(_read(tree.filtered_point_cloud_stats))["spacing"] < 100)
 
     def test_no_height_limit_in_feet(self):
         srs = "+proj=lcc +lat_0=33.5 +lon_0=-118 +lat_1=35.47 +lat_2=34.03 +datum=NAD83 +units=us-ft +no_defs"
