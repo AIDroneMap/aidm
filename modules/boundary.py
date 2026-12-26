@@ -37,11 +37,30 @@ def compute_boundary_from_shots(reconstruction_json, buffer=0, reconstruction_of
 
     return load_boundary(boundary.ExportToJson())
 
-def load_boundary(boundary_json, reproject_to_proj4=None):
-    if not isinstance(boundary_json, str):
-        boundary_json = json.dumps(boundary_json)
+def has_linked_crs(geojson):
+    """Does the GeoJSON, or any object in it, only link to its coordinate system?"""
+    if isinstance(geojson, list):
+        return any(has_linked_crs(v) for v in geojson)
+    if not isinstance(geojson, dict):
+        return False
+    for key, value in geojson.items():
+        # GDAL ignores the case of these names, and what follows the type
+        if key.lower() == 'crs' and isinstance(value, dict):
+            if any(k.lower() == 'type' and str(v).lower().startswith(('link', 'url')) for k, v in value.items()):
+                return True
+        if has_linked_crs(value):
+            return True
+    return False
 
-    with fiona.open(io.BytesIO(boundary_json.encode('utf-8')), 'r') as src:
+def load_boundary(boundary_json, reproject_to_proj4=None):
+    if isinstance(boundary_json, str):
+        boundary_json = json.loads(boundary_json)
+
+    if has_linked_crs(boundary_json):
+        raise IOError("Boundary links to its coordinate system. Name the coordinate system in the GeoJSON, "
+                      "for example EPSG:4326, or use longitude and latitude without a crs")
+
+    with fiona.open(io.BytesIO(json.dumps(boundary_json).encode('utf-8')), 'r', driver='GeoJSON') as src:
         if len(src) != 1:
             raise IOError("Boundary must have a single polygon (found: %s)" % len(src))
         
