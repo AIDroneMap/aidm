@@ -42,7 +42,8 @@ ORTHOPHOTO_OUTPUT_FILES = (
 )
 
 
-TILE_FILE_RE = re.compile(r"^\d+\.png$")
+ASCII_INT_RE = re.compile(r"^(?:0|[1-9][0-9]*)\Z")
+TILE_FILE_RE = re.compile(r"^(?:0|[1-9][0-9]*)\.png\Z")
 
 OPENMVS_OUTPUT_FILES = (
     "scene.mvs",
@@ -55,10 +56,31 @@ OPENMVS_OUTPUT_FILES = (
 )
 
 OPENMVS_SUBSCENE_RE = re.compile(
-    r"^scene_\d{4}(?:\.mvs|_dense\.mvs|_dense\.ply|_dense_dense_filtered\.ply)$"
+    r"^scene_[0-9]{4}(?:\.mvs|_dense\.mvs|_dense\.ply|_dense_dense_filtered\.ply)\Z"
 )
 
-ENTWINE_DATA_EXTS = (".laz", ".las", ".bin", ".zst")
+OPENMVS_DEPTHMAP_RE = re.compile(
+    r"^depth[0-9]{4,}\.(?:(?:geo\.|filtered\.)?dmap|filtered\.cmap)\Z"
+)
+
+ENTWINE_DATA_RE = re.compile(r"^[0-9]+-[0-9]+-[0-9]+-[0-9]+\.laz\Z")
+ENTWINE_HIERARCHY_RE = re.compile(r"^[0-9]+-[0-9]+-[0-9]+-[0-9]+\.json\Z")
+ENTWINE_SOURCE_FILES = ("manifest.json", "odm_georeferenced_model.json")
+
+TEXTURING_OUTPUT_FILES = (
+    "odm_textured_model_geo.obj",
+    "odm_textured_model_geo.mtl",
+    "odm_textured_model_geo.conf",
+    "odm_textured_model_geo.glb",
+    "odm_textured_model_geo_labeling.vec",
+    "odm_textured_model_geo_data_costs.spt",
+    "odm_textured_model_geo_unaligned.obj",
+    "odm_textured_model.mtl",
+)
+
+TEXTURING_MAP_RE = re.compile(
+    r"^odm_textured_model_geo_material[0-9]{4,}_map_Kd\.(?:png|tif)\Z"
+)
 
 
 def _dir_has_matching_file(path, predicate):
@@ -75,19 +97,17 @@ def _has_openmvs_outputs(path):
     """True if path holds OpenMVS files written by ODMOpenMVSStage."""
     if _dir_has_matching_file(path, lambda name: name in OPENMVS_OUTPUT_FILES or OPENMVS_SUBSCENE_RE.match(name)):
         return True
-    return _dir_has_matching_file(os.path.join(path, "depthmaps"), lambda name: name.endswith(".dmap"))
+    return _dir_has_matching_file(os.path.join(path, "depthmaps"), OPENMVS_DEPTHMAP_RE.match)
 
 
 def _has_entwine_outputs(path):
-    """True if path holds EPT artifacts written by entwine or untwine."""
-    if _dir_has_matching_file(path, lambda name: name in ("ept.json", "ept-build.json")):
-        return True
-    if _dir_has_matching_file(os.path.join(path, "ept-data"), lambda name: name.lower().endswith(ENTWINE_DATA_EXTS)):
-        return True
-    for subdir in ("ept-hierarchy", "ept-sources"):
-        if _dir_has_matching_file(os.path.join(path, subdir), lambda name: name.endswith(".json")):
-            return True
-    return False
+    """True if path holds EPT artifacts written by entwine."""
+    return (
+        _dir_has_matching_file(path, lambda name: name in ("ept.json", "ept-build.json"))
+        or _dir_has_matching_file(os.path.join(path, "ept-data"), ENTWINE_DATA_RE.match)
+        or _dir_has_matching_file(os.path.join(path, "ept-hierarchy"), ENTWINE_HIERARCHY_RE.match)
+        or _dir_has_matching_file(os.path.join(path, "ept-sources"), lambda name: name in ENTWINE_SOURCE_FILES)
+    )
 
 
 def _has_codem_outputs(path):
@@ -108,22 +128,30 @@ def _has_tile_outputs(path):
     """True if path holds a <z>/<x>/<y>.png tile written by StaticTiler."""
     if not os.path.isdir(path):
         return False
-    for root, _, files in os.walk(path):
+    for root, dirs, files in os.walk(path):
         rel = os.path.relpath(root, path)
+        if rel == ".":
+            dirs[:] = [d for d in dirs if ASCII_INT_RE.match(d)]
+            continue
         parts = rel.split(os.sep)
-        if len(parts) == 2 and all(p.isdigit() for p in parts):
+        if len(parts) == 1:
+            dirs[:] = [d for d in dirs if ASCII_INT_RE.match(d)]
+        elif len(parts) == 2:
+            dirs[:] = []
             if any(TILE_FILE_RE.match(name) for name in files):
                 return True
     return False
 
 
 def _has_texturing_outputs(path):
+    """True if path holds texturing files written by ODMMvsTexStage, alignment, or glTF export."""
     if not os.path.isdir(path):
         return False
-    for _, _, files in os.walk(path):
-        for name in files:
-            if name.startswith("odm_textured_model_geo") or name == "odm_textured_model.mtl":
-                return True
+    for root, dirs, files in os.walk(path):
+        if root != path:
+            dirs[:] = []
+        if any(name in TEXTURING_OUTPUT_FILES or TEXTURING_MAP_RE.match(name) for name in files):
+            return True
     return False
 
 

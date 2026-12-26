@@ -265,24 +265,41 @@ class TestEarlierRunOutputs(unittest.TestCase):
         os.makedirs(os.path.join(self.project, "3d_tiles"))
         _touch(os.path.join(self.project, "odm_orthophoto", "notes.txt"))
         _touch(os.path.join(self.project, "odm_texturing", "notes.txt"))
+        _touch(os.path.join(self.project, "odm_texturing", "odm_textured_model_geo_notes.txt"))
+        _touch(os.path.join(self.project, "odm_texturing", "odm_textured_model_geo_material0000_map_Kd.jpg"))
+        _touch(os.path.join(self.project, "odm_texturing", "backup", "run1", "odm_textured_model_geo.obj"))
         _touch(os.path.join(self.project, "odm_texturing_25d", "notes.txt"))
+        _touch(os.path.join(self.project, "odm_texturing_25d", "odm_textured_model_geo_notes.txt"))
         _touch(os.path.join(self.project, "dsm_tiles", "notes.txt"))
         _touch(os.path.join(self.project, "dsm_tiles", "19", "1", "notes.txt"))
+        _touch(os.path.join(self.project, "dsm_tiles", "01", "02", "03.png"))
         _touch(os.path.join(self.project, "dtm_tiles", "notes.txt"))
+        _touch(os.path.join(self.project, "dtm_tiles", "\u0661\u0669", "\u0661", "\u0662.png"))
         _touch(os.path.join(self.project, "orthophoto_tiles", "notes.txt"))
+        _touch(os.path.join(self.project, "orthophoto_tiles", "19", "1", "notes.png"))
         _touch(os.path.join(self.project, "3d_tiles", "notes.txt"))
         _touch(os.path.join(self.project, "3d_tiles", "model", "notes.txt"))
         _touch(os.path.join(self.project, "3d_tiles", "pointcloud", "notes.txt"))
         _touch(os.path.join(self.project, "3d_tiles", "pointcloud", "entwine", "notes.txt"))
+        _touch(os.path.join(self.project, "3d_tiles", "pointcloud", "entwine", "ept-hierarchy", "notes.json"))
+        _touch(os.path.join(self.project, "3d_tiles", "pointcloud", "entwine", "ept-data", "survey.laz"))
         _touch(os.path.join(self.project, "opensfm", "undistorted", "openmvs", "notes.txt"))
         _touch(os.path.join(self.project, "opensfm", "undistorted", "openmvs", "depthmaps", "notes.txt"))
+        _touch(os.path.join(self.project, "opensfm", "undistorted", "openmvs", "depthmaps", "notes.dmap"))
         os.makedirs(os.path.join(self.project, "opensfm", "undistorted", "openmvs", "scene.mvs"))
         _touch(os.path.join(self.project, "entwine_pointcloud", "notes.txt"))
         _touch(os.path.join(self.project, "entwine_pointcloud", "ept-data", "notes.txt"))
+        _touch(os.path.join(self.project, "entwine_pointcloud", "ept-data", "survey.laz"))
+        _touch(os.path.join(self.project, "entwine_pointcloud", "ept-data", "0-0-0-0.las"))
+        _touch(os.path.join(self.project, "entwine_pointcloud", "ept-data", "0-0-0-0.bin"))
+        _touch(os.path.join(self.project, "entwine_pointcloud", "ept-data", "0-0-0-0.zst"))
         _touch(os.path.join(self.project, "entwine_pointcloud", "ept-hierarchy", "notes.txt"))
+        _touch(os.path.join(self.project, "entwine_pointcloud", "ept-hierarchy", "notes.json"))
         _touch(os.path.join(self.project, "entwine_pointcloud", "ept-sources", "notes.txt"))
+        _touch(os.path.join(self.project, "entwine_pointcloud", "ept-sources", "notes.json"))
         os.makedirs(os.path.join(self.project, "entwine_pointcloud", "ept.json"))
         _touch(os.path.join(self.project, "opensfm", "stats", "codem", "notes.txt"))
+        _touch(os.path.join(self.project, "opensfm", "stats", "codem", "notes.json"))
         os.makedirs(os.path.join(self.project, "opensfm", "stats", "codem", "registration.json"))
 
         args = _parse_args(self.project, ["--skip-orthophoto", "--skip-3dmodel", "--fast-orthophoto"])
@@ -297,9 +314,13 @@ class TestEarlierRunOutputs(unittest.TestCase):
             ("3d_tiles/pointcloud/entwine/ept.json", "3d_tiles/"),
             ("opensfm/undistorted/openmvs/scene_0000_dense_dense_filtered.ply", "opensfm/undistorted/openmvs/"),
             ("opensfm/undistorted/openmvs/depthmaps/depth0000.dmap", "opensfm/undistorted/openmvs/"),
+            ("opensfm/undistorted/openmvs/depthmaps/depth0000.geo.dmap", "opensfm/undistorted/openmvs/"),
+            ("opensfm/undistorted/openmvs/depthmaps/depth0000.filtered.dmap", "opensfm/undistorted/openmvs/"),
+            ("opensfm/undistorted/openmvs/depthmaps/depth0000.filtered.cmap", "opensfm/undistorted/openmvs/"),
             ("entwine_pointcloud/ept-data/0-0-0-0.laz", "entwine_pointcloud/"),
             ("entwine_pointcloud/ept-hierarchy/0-0-0-0.json", "entwine_pointcloud/"),
             ("entwine_pointcloud/ept-sources/manifest.json", "entwine_pointcloud/"),
+            ("entwine_pointcloud/ept-sources/odm_georeferenced_model.json", "entwine_pointcloud/"),
             ("opensfm/stats/codem/registration.json", "opensfm/stats/codem/"),
         )
         for rel, expected in cases:
@@ -308,6 +329,25 @@ class TestEarlierRunOutputs(unittest.TestCase):
                 tree = types.ODM_Tree(project)
                 _touch(os.path.join(project, rel))
                 args = _parse_args(project, ["--dsm", "--fast-orthophoto"])
+                outputs = {
+                    "tree": tree,
+                    "reconstruction": _FakeReconstruction(georeferenced=True, has_gcp=False),
+                    "large": False,
+                }
+                self.assertEqual(find_earlier_run_outputs(args, outputs), [expected])
+
+        texturing_cases = (
+            ("odm_texturing/odm_textured_model_geo.obj", "odm_texturing/", ["--skip-3dmodel"]),
+            ("odm_texturing/odm_textured_model_geo_material0000_map_Kd.tif", "odm_texturing/", ["--skip-3dmodel"]),
+            ("odm_texturing/red/odm_textured_model_geo.obj", "odm_texturing/", ["--skip-3dmodel"]),
+            ("odm_texturing_25d/odm_textured_model_geo_labeling.vec", "odm_texturing_25d/", ["--use-3dmesh"]),
+        )
+        for rel, expected, flags in texturing_cases:
+            with self.subTest(rel=rel):
+                project = os.path.join(self.tmp.name, "case_" + rel.replace("/", "_").replace(".", "_"))
+                tree = types.ODM_Tree(project)
+                _touch(os.path.join(project, rel))
+                args = _parse_args(project, flags)
                 outputs = {
                     "tree": tree,
                     "reconstruction": _FakeReconstruction(georeferenced=True, has_gcp=False),
