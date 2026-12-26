@@ -11,6 +11,17 @@ from modules import cpu
 cpu.check()
 
 import os
+if not sys.flags.utf8_mode:
+    # The engine, its commands and its submodels read and write every text file as UTF-8.
+    # run.sh and run.bat set the mode; restart when a caller omitted it.
+    os.environ["PYTHONUTF8"] = "1"
+    argv = [sys.executable, "-X", "utf8"] + sys.argv
+    if sys.platform == "win32":
+        # On Windows os.execv does not replace the process or keep its exit code.
+        import subprocess
+        sys.exit(subprocess.call(argv))
+    os.execv(sys.executable, argv)
+
 from modules import log
 from modules import config
 from modules import system
