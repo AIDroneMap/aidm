@@ -57,22 +57,33 @@ def file_size(path):
     return os.path.getsize(path) if os.path.isfile(path) else None
 
 
+def listed_frames(images_dir):
+    """The list in frames.json, None if the file is missing or is no list of plain file names"""
+    try:
+        with open(os.path.join(images_dir, FRAMES_FILENAME), encoding="utf-8") as f:
+            frames = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if isinstance(frames, list) and all(isinstance(f, str) and f and os.path.basename(f) == f for f in frames):
+        return frames
+    return None
+
+
 def video_frames(images_dir):
     """
     Names of the frames that the engine extracted from the videos. Without a
-    readable frames.json an extraction did not end, and the names tell.
+    usable frames.json an extraction did not end, and the names tell.
     """
-    try:
-        with open(os.path.join(images_dir, FRAMES_FILENAME), encoding="utf-8") as f:
-            return json.load(f)
-    except (OSError, ValueError):
-        entries = os.listdir(images_dir)
-        videos = [re.escape(os.path.splitext(f)[0]) for f in entries
-                  if is_source(f, context.supported_video_extensions)]
-        if not videos:
-            return []
-        frame = re.compile(r"(?:%s)_\d+_\d+\.jpg" % "|".join(videos))
-        return [f for f in entries if frame.fullmatch(f)]
+    frames = listed_frames(images_dir)
+    if frames is not None:
+        return frames
+    entries = os.listdir(images_dir)
+    videos = [re.escape(os.path.splitext(f)[0]) for f in entries
+              if is_source(f, context.supported_video_extensions)]
+    if not videos:
+        return []
+    frame = re.compile(r"(?:%s)_\d+_\d+\.jpg" % "|".join(videos))
+    return [f for f in entries if frame.fullmatch(f)]
 
 
 def scan(images_dir):

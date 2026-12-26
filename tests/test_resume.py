@@ -723,6 +723,20 @@ class TestChangedImages(EngineTest):
         self.assertNotIn("frames.json", os.listdir(os.path.join(project, "images")))
         self.assertLikeNew(project, "--bg-removal", **options)
 
+    def test_unusable_frames_list_is_like_no_list(self):
+        from resume_engine import masks_and_frames
+
+        for content in ["{}", "[1]", '["folder/video_a_0_0.jpg"]']:
+            def prepare(project):
+                self.with_videos(project)
+                with open(os.path.join(project, "images", "frames.json"), "w") as f:
+                    f.write(content)
+
+            with self.subTest(content=content):
+                project, _ = self.finished(prepare=prepare, before_start=masks_and_frames)
+                self.assertIn("video_a_0_0.jpg", os.listdir(os.path.join(project, "images")))
+                self.assertLikeNew(project, before_start=masks_and_frames)
+
     def test_frames_without_their_only_video_are_kept(self):
         from resume_engine import masks_and_frames
 
