@@ -1,6 +1,7 @@
 import os
 import sys
 import argparse
+from urllib.parse import urlsplit
 
 import yaml
 
@@ -132,6 +133,77 @@ def url_string(string):
     if re.match(regex, string) is None:
         raise argparse.ArgumentTypeError("%s is not a valid URL. The URL must be in the format: http(s)://host[:port]/[?token=]" % string)
     return string
+
+def _parse_cluster_target(url):
+    if not isinstance(url, str):
+        return None
+    parsed = urlsplit(url)
+    scheme = parsed.scheme.lower()
+    if scheme not in ("http", "https") or not parsed.hostname:
+        return None
+    try:
+        port = parsed.port
+    except ValueError:
+        return None
+    if port is None:
+        port = 443 if scheme == "https" else 80
+    return scheme, parsed.hostname.lower(), port
+
+def _format_cluster_host_port(url):
+    target = _parse_cluster_target(url)
+    if target is None:
+        return None
+    _, host, port = target
+    if ":" in host:
+        return "[%s]:%d" % (host, port)
+    return "%s:%d" % (host, port)
+
+def cluster_host_not_allowed_message(url):
+    """Return the refusal message for --sm-cluster without query parameters or tokens."""
+    host_port = _format_cluster_host_port(url)
+    if host_port:
+        return (
+            "Cluster node %s is not listed in AIDM_ALLOWED_CLUSTER_HOSTS. "
+            "Set AIDM_ALLOWED_CLUSTER_HOSTS=%s to allow it."
+            % (host_port, host_port)
+        )
+    return (
+        "Cluster URL is not allowed by AIDM_ALLOWED_CLUSTER_HOSTS. "
+        "Use an http or https URL and set AIDM_ALLOWED_CLUSTER_HOSTS=host:port."
+    )
+
+def cluster_url_allowed(url, environ=None):
+    """Return True when an http or https cluster URL matches AIDM_ALLOWED_CLUSTER_HOSTS."""
+    target = _parse_cluster_target(url)
+    if target is None:
+        return False
+    url_scheme, url_host, url_port = target
+
+    env = os.environ if environ is None else environ
+    raw = env.get("AIDM_ALLOWED_CLUSTER_HOSTS", "")
+    for entry in raw.split(","):
+        entry = entry.strip()
+        if not entry:
+            continue
+        has_scheme = "://" in entry
+        entry_parsed = urlsplit(entry if has_scheme else "%s://%s" % (url_scheme, entry))
+        entry_scheme = entry_parsed.scheme.lower()
+        if entry_scheme not in ("http", "https") or not entry_parsed.hostname:
+            continue
+        if (entry_parsed.username is not None or entry_parsed.password is not None
+                or entry_parsed.path not in ("", "/") or entry_parsed.query or entry_parsed.fragment):
+            continue
+        try:
+            entry_port = entry_parsed.port
+        except ValueError:
+            continue
+        if entry_port is None:
+            entry_port = 443 if entry_scheme == "https" else 80
+        if has_scheme and entry_scheme != url_scheme:
+            continue
+        if entry_parsed.hostname.lower() == url_host and entry_port == url_port:
+            return True
+    return False
 
 class RerunFrom(argparse.Action):
     def __call__(self, parser, namespace, values, option_string=None):
@@ -832,8 +904,11 @@ def config(argv=None, parser=None):
                         default=None,
                         help='URL to a ClusterODM instance '
                             'for distributing a split-merge workflow on '
-                            'multiple nodes in parallel. '
-                            'Default: %(default)s')
+                            'multiple nodes in parallel. Only addresses listed in '
+                            'the AIDM_ALLOWED_CLUSTER_HOSTS environment variable '
+                            '(comma-separated host, host:port, or scheme://host[:port], '
+                            'for example AIDM_ALLOWED_CLUSTER_HOSTS=node.example.com:3000) '
+                            'are allowed. Default: %(default)s')
 
     parser.add_argument('--merge',
                     metavar='<string>',
@@ -943,10 +1018,13 @@ def config(argv=None, parser=None):
       args.sfm_algorithm = 'incremental'
 
     if args.sm_cluster:
+        if not cluster_url_allowed(args.sm_cluster):
+            log.ERROR(cluster_host_not_allowed_message(args.sm_cluster))
+            sys.exit(1)
         try:
             Node.from_url(args.sm_cluster).info()
         except exceptions.NodeConnectionError as e:
-            log.ERROR("Cluster node seems to be offline: %s"  % str(e))
+            log.ERROR("Cluster node seems to be offline: %s" % str(e))
             sys.exit(1)
 
     return args
