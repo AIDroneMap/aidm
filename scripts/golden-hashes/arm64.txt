@@ -3,39 +3,44 @@
 # scripts/smoke-test.sh golden; the header of scripts/golden-compare.py names
 # the files left out and why.
 #
-# From the diagnostic of #82, release dry run 41016730652: two runs from the
-# golden input in each of the cpu-arm64 job, every hash below
-# the same in all of them. The runners have 4 CPUs, so the engine ran with
+# Pinned for 0.4.0, from the golden input golden-vineyard-small-v1-b3c5b321
+# (scripts/smoke-test.conf).
+# The hashes were taken on amd64, not on arm64: they are those of amd64.txt,
+# whose header names the CPU model. Since 0.2.0 both architectures have given
+# the same bytes for these outputs.
+# The golden comparison of the release workflow proves them on the runners, in
+# every dry run, nightly and tag run.
+# The machine and the runners have 4 CPUs, so the engine ran with
 # max_concurrency 4, which it passes to dem2mesh. On a machine with 8 CPUs
 # the 2.5D mesh came out different, so a runner with another CPU count may
-# need new hashes. Dry runs 41030223058 and 41045655132 found that the
-# bytes of opensfm/stats/dsm.png and odm_report/shots.geojson follow the
-# runner's CPU, so both left the list.
-# Dry run 41143023295 found that the bytes of the 2.5D mesh
-# (odm_meshing/odm_25dmesh.ply and .mvs) changed between runs on the same
-# CPU model, so it left the list.
-# The 18 outputs below matched on the arm64 runners of runs 41016730652,
-# 41030223058 and 41045655132.
+# need new hashes.
+#
+# Which outputs are in the list comes from runs on the golden input before
+# this one. Dry runs 41030223058 and 41045655132 found that the bytes of
+# opensfm/stats/dsm.png and odm_report/shots.geojson follow the runner's CPU,
+# so both left the list. Dry run 41143023295 found that the bytes of the 2.5D
+# mesh (odm_meshing/odm_25dmesh.ply and .mvs) changed between runs on the same
+# CPU model, so it left the list. The 18 outputs below matched there on
+# the arm64 runners of runs 41016730652, 41030223058 and 41045655132.
 # Two of the outputs carry the engine version in a GeoTIFF tag
 # (TIFFTAG_SOFTWARE=AIDM <VERSION>): odm_dem/dsm.tif, and
 # opensfm/stats/ortho.png.aux.xml through the metadata of the orthophoto. A
 # pull request that changes VERSION changes their hashes and pins them again.
-# Pinned for 0.3.0 from release dry run 48974797456.
-88709d5b86de8375edff0e1f2e5724abd313a9d83836435c43ba873608387e8b  odm_dem/dsm.preview.tif.aux.xml
-47ebc5dcdcd5c17da2d992bc798de417546d632b275da2127ed96f9a2ba58361  odm_dem/dsm.tif
-0159705dff378365a92fb0c49476c4b4ce554ba624b94e7b1337b070fd25fdb4  odm_filterpoints/point_cloud.ply
+c73737133f546451eedbf3e205badcd8ff5cda2f05dcc0764aff1b58768d45bb  odm_dem/dsm.preview.tif.aux.xml
+d806000bf321a6db0b498bf2fa7cb8116b4687fce1acab797c892fbf8a761899  odm_dem/dsm.tif
+1d82168acc3c98e181aed49286abc10c19e92aa55a946b7ed358defb47bb7cff  odm_filterpoints/point_cloud.ply
 a390a62284c4060bdac396aac7f6937e71ebccd02c75fe28ddad7d41747b660b  odm_filterpoints/point_cloud_stats.json
-33031bb79a61f07b4525a282e0af8f0d13bc4eb1e786118aa4a4fad64b7c885d  odm_georeferencing/odm_georeferenced_model.bounds.geojson
-a694edf7846ce60fde4f6e8973c68b9ffa1ecf32c8cf70bf5f520eb35057b555  odm_georeferencing/odm_georeferenced_model.laz
-53c77083731ab2b3423580381b8a6e2bbc0c233d9ff31526af87b03a48fb733d  odm_orthophoto/odm_orthophoto.tfw
-698de2c8aea294bfc2e52eed4a27928491bd80f4976950e6948169927f929c30  odm_orthophoto/odm_orthophoto_corners.txt
-3289622428f5937bb1ea1c6d2277122468fdd5e76d5227c2d119e50df839b2fe  odm_orthophoto/odm_orthophoto_extent.dxf
-81eab4c48c35240ca1987c33375707e13201e32f871dc08572678dc92c9dee44  odm_report/camera_mappings.npz
-8012f928c67b1db0ac7b18a36356bfbaf907b3ccf12847251e46128b8b68c80d  opensfm/stats/dsm.png.aux.xml
+bf8628d001dfe0b7358c3433cff4878c71d42c27f1dff3d490714244b889b2bd  odm_georeferencing/odm_georeferenced_model.bounds.geojson
+6cdb9984ad815a643fce062fb79df7fa77b5465d0cf4fc3faf17f9785e47ea72  odm_georeferencing/odm_georeferenced_model.laz
+fc17f2180d8ac779db683f3af442277bf5fceb93e3149edb851f9b1802d50738  odm_orthophoto/odm_orthophoto.tfw
+f6fb6e9fc63e443a172dcefac261f2fac414d820847c6338a89b82d6b08c671e  odm_orthophoto/odm_orthophoto_corners.txt
+a81f56dd2d304be187cbfb72a3ed742e1df97c325db36d6f25f3b36659e68275  odm_orthophoto/odm_orthophoto_extent.dxf
+0d4f524878fcefb09776916578d6f53358523c58a998eecfe094aafb7ce3f4fa  odm_report/camera_mappings.npz
+722f4445cd1173b81f379f67bbe81ce76d9c18201b236be4f00455df4f756ab3  opensfm/stats/dsm.png.aux.xml
 93d9ce737e2f5aa8819e625c0108227c81d432e415c737e59ddf8577366a680d  opensfm/stats/dsm_gradient.png
-49858a309dc8ec08dc7b9a810c17e18b0316ef4a853cfb049a8eec0957fd39c3  opensfm/stats/ortho.png.aux.xml
-998c79a13386859743485594633cc9fdaa727f0f55047dad8baa2f18d059cbfd  opensfm/stats/ortho.wld
-80eb85d9b6ec8db8f17d6fa2cdd5aba2ab3219a14f5adce62caa6a96ecbf6312  opensfm/stats/overlap.png
-9f4f20a6b3db6e32680a693103c22f85e3d58120d27b394212c11940c72fac8e  opensfm/stats/overlap.png.aux.xml
-66fb85a0479d1592290383082763f13020d8e785f2d9c20af5e8074bb7f7984c  opensfm/stats/overlap.tif
+ce2303f380a1a901ea0bb738d1391e87f038f3fc77903c43430cfabb47507b27  opensfm/stats/ortho.png.aux.xml
+bc83bf9f833ae9f80167bf3b3fbbd7d3571072d917259c357e2f20ab8ea6ce45  opensfm/stats/ortho.wld
+192cfca9d4906b46ff0a41ca5b601b17beaf9f62f0b346b8427a2ecc656a1593  opensfm/stats/overlap.png
+f3cc9254764d872b797c1d798b2fa95e75aa2dca5dbd41c5c3b0731217c30119  opensfm/stats/overlap.png.aux.xml
+f43a32ed7cd2d899fad2c95fc02357bce9efbf925543c9cf3779508393ea1b9e  opensfm/stats/overlap.tif
 408b15fb885c6f9b41ebb43214766ae7822bf524bc2320dc456d4677850ecd4a  opensfm/stats/overlap_diagram_legend.png

@@ -123,6 +123,29 @@ class TestDroppedImages(unittest.TestCase):
                 self.assertEqual(len(matched), 1, warnings)
                 self.assertIn(expected_reason, matched[0])
 
+    def test_other_format_named_tif_is_left_out(self):
+        for name, fmt in [("photo.tif", "PNG"), ("photo.TIFF", "JPEG")]:
+            Image.new("RGB", (64, 48)).save(os.path.join(self.images_dir, name), format=fmt)
+        write_tiff(os.path.join(self.images_dir, "good.tif"), bands=3)
+        with rasterio.open(os.path.join(self.images_dir, "big_endian.tif"), "w", driver="GTiff", height=16, width=16,
+                           count=1, dtype="uint8", ENDIANNESS="BIG", BIGTIFF="YES") as dst:
+            dst.write(np.zeros((1, 16, 16), dtype=np.uint8))
+
+        photos, warnings = self.run_stage()
+
+        self.assertEqual(sorted(p.filename for p in photos), ["big_endian.tif", "good.tif"])
+        self.assertIn("photo.tif will not be used: its name ends in .tif, but the file is not a TIFF", warnings)
+        self.assertIn("photo.TIFF will not be used: its name ends in .TIFF, but the file is not a TIFF", warnings)
+
+    def test_band_count_is_read_from_tiff_only(self):
+        png = os.path.join(self.images_dir, "photo.tif")
+        Image.new("RGB", (64, 48)).save(png, format="PNG")
+        tiff = os.path.join(self.images_dir, "six.tif")
+        write_tiff(tiff, bands=6)
+
+        self.assertIsNone(get_image_size._tiff_band_count(png))
+        self.assertEqual(get_image_size._tiff_band_count(tiff), 6)
+
     def test_filename_with_percent_is_logged_as_text(self):
         write_jpeg(os.path.join(self.images_dir, "good.jpg"))
         name = "bad%s.jpg"
