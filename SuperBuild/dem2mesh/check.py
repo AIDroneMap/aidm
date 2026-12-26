@@ -3,7 +3,8 @@
 Usage: check.py <dem2mesh program>
 
 The SuperBuild runs this after it installs dem2mesh, so a build whose
-dem2mesh crashes on them stops. It needs no package beyond Python's own.
+dem2mesh crashes on them, or gives different bytes across runs and thread
+counts, stops. It needs no package beyond Python's own.
 """
 
 import re
@@ -33,11 +34,11 @@ NODATA_value -9999
 """
 
 
-def mesh_size(program, dsm, output, tile_length, vertex_count):
+def mesh_size(program, dsm, output, tile_length, vertex_count, concurrency=1):
     """Build a mesh with the options of modules/mesh.py; return its vertex and face counts."""
     command = [str(program), "-inputFile", str(dsm), "-outputFile", str(output),
                "-maxTileLength", str(tile_length), "-maxVertexCount", str(vertex_count),
-               "-maxConcurrency", "1", "-edgeSwapThreshold", "0.15", "-verbose"]
+               "-maxConcurrency", str(concurrency), "-edgeSwapThreshold", "0.15", "-verbose"]
     result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             text=True, errors="replace", timeout=120)
     if result.returncode != 0:
@@ -49,15 +50,25 @@ def mesh_size(program, dsm, output, tile_length, vertex_count):
 
 def main(program):
     with tempfile.TemporaryDirectory(prefix="dem2mesh-check-") as folder:
-        output = Path(folder) / "mesh.ply"
+        output = Path(folder) / "mesh-c1.ply"
         vertices, faces = mesh_size(program, DOUBLED_TRIANGLE, output, 16, 14)
         if vertices == 0 or faces == 0:
             raise SystemExit(f"dem2mesh wrote an empty mesh for {DOUBLED_TRIANGLE.name}")
+        baseline = output.read_bytes()
+        for run in (1, 2):
+            multi_output = Path(folder) / f"mesh-c4-{run}.ply"
+            mesh_size(program, DOUBLED_TRIANGLE, multi_output, 16, 14, concurrency=4)
+            if multi_output.read_bytes() != baseline:
+                raise SystemExit(
+                    f"dem2mesh gave different bytes for {DOUBLED_TRIANGLE.name} "
+                    f"with -maxConcurrency 4 on run {run}"
+                )
         print(f"dem2mesh check: {DOUBLED_TRIANGLE.name} gives {vertices} vertices, {faces} faces")
 
         dsm = Path(folder) / "no-triangle.asc"
         dsm.write_text(NO_TRIANGLE)
-        if mesh_size(program, dsm, output, 2000, 100) != (0, 0):
+        empty_output = Path(folder) / "mesh-empty.ply"
+        if mesh_size(program, dsm, empty_output, 2000, 100) != (0, 0):
             raise SystemExit(f"dem2mesh made a mesh out of {dsm.name}")
         print(f"dem2mesh check: {dsm.name} gives an empty mesh")
 

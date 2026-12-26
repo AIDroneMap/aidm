@@ -9,9 +9,18 @@ ROOT = Path(__file__).resolve().parent.parent
 PATCH = ROOT / "docker" / "patch_dem2mesh.py"
 SOURCES = Path("vendor/jmeshlib/src/MESH_STRUCTURE")
 
-# Parts of two files of dem2mesh at commit 623c8536, the commit
-# SuperBuild/CMakeLists.txt pins (JMeshLib, GPL-2.0-or-later). The files have
-# CRLF line endings, which setUp() writes.
+# Parts of three files of dem2mesh at commit 623c8536, the commit
+# SuperBuild/CMakeLists.txt pins (JMeshLib, GPL-2.0-or-later, and Simplify.h,
+# MIT). The jmeshlib files have CRLF line endings, which setUp() writes;
+# src/Simplify.h has LF line endings.
+SIMPLIFY_H = """\
+namespace Simplify
+{
+    struct Triangle { int v[3];double err[4];int8_t deleted,dirty;vec3f n; };
+    struct Vertex { vec3f p;int tstart,tcount;SymetricMatrix q;int8_t border;};
+\tstruct Ref { int tid,tvertex; };
+}
+"""
 CHECK_AND_REPAIR = """\
 int Triangulation::removeDuplicatedTriangles()
 {
@@ -66,17 +75,23 @@ class TestDem2meshPatch(unittest.TestCase):
         directory = tempfile.TemporaryDirectory(prefix="dem2mesh patch ")
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
+        self.simplify_h = self.root / "src" / "Simplify.h"
         self.check_and_repair = self.root / SOURCES / "checkAndRepair.cpp"
         self.tin = self.root / SOURCES / "tin.cpp"
+        self.simplify_h.parent.mkdir(parents=True)
         self.check_and_repair.parent.mkdir(parents=True)
+        self.write_lf(self.simplify_h, SIMPLIFY_H)
         self.write(self.check_and_repair, CHECK_AND_REPAIR)
         self.write(self.tin, TIN)
 
     def write(self, path, text):
         path.write_bytes(text.replace("\n", "\r\n").encode())
 
+    def write_lf(self, path, text):
+        path.write_bytes(text.encode())
+
     def read_all(self):
-        return self.check_and_repair.read_bytes(), self.tin.read_bytes()
+        return self.simplify_h.read_bytes(), self.check_and_repair.read_bytes(), self.tin.read_bytes()
 
     def patch(self):
         return subprocess.run([sys.executable, str(PATCH), str(self.root)],
@@ -86,7 +101,9 @@ class TestDem2meshPatch(unittest.TestCase):
         result = self.patch()
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        repair, tin = self.read_all()
+        simplify_h, repair, tin = self.read_all()
+        self.assertIn(b"int8_t border = 0;};\n", simplify_h)
+        self.assertNotIn(b"\r\n", simplify_h)
         self.assertIn(b"if (splitTriangle(e->t2, &p, 1) == NULL)\r\n", repair)
         self.assertIn(b"if (unlinked) removeUnlinkedElements();\r\n", repair)
         self.assertEqual(tin.count(b".head();\r\n if (n == NULL) return 0;\r\n do\r\n"), 3)
@@ -105,19 +122,22 @@ class TestDem2meshPatch(unittest.TestCase):
 
     def test_changed_source_stops_the_build_and_writes_nothing(self):
         changes = [
-            (self.check_and_repair, CHECK_AND_REPAIR, "splitTriangle(e->t2, &p, 1)", "splitTriangle(e->t2, &p)"),
-            (self.check_and_repair, CHECK_AND_REPAIR, " int i=0;\n", " int i = 0;\n"),
-            (self.tin, TIN, " T.freeNodes();\n", ""),
-            (self.tin, TIN, " n = T.head();\n", " n = T.tail();\n"),
-            (self.tin, TIN, " n = E.head();\n", " n = E.tail();\n"),
-            (self.tin, TIN, " n = V.head();\n", " n = V.tail();\n"),
-            (self.tin, TIN, TIN, TIN + TIN),
+            (self.simplify_h, SIMPLIFY_H, "int8_t border;", "char border;", self.write_lf),
+            (self.simplify_h, SIMPLIFY_H, SIMPLIFY_H, SIMPLIFY_H + SIMPLIFY_H, self.write_lf),
+            (self.check_and_repair, CHECK_AND_REPAIR, "splitTriangle(e->t2, &p, 1)", "splitTriangle(e->t2, &p)", self.write),
+            (self.check_and_repair, CHECK_AND_REPAIR, " int i=0;\n", " int i = 0;\n", self.write),
+            (self.tin, TIN, " T.freeNodes();\n", "", self.write),
+            (self.tin, TIN, " n = T.head();\n", " n = T.tail();\n", self.write),
+            (self.tin, TIN, " n = E.head();\n", " n = E.tail();\n", self.write),
+            (self.tin, TIN, " n = V.head();\n", " n = V.tail();\n", self.write),
+            (self.tin, TIN, TIN, TIN + TIN, self.write),
         ]
-        for path, text, before, after in changes:
+        for path, text, before, after, writer in changes:
             with self.subTest(before=before, after=after):
+                self.write_lf(self.simplify_h, SIMPLIFY_H)
                 self.write(self.check_and_repair, CHECK_AND_REPAIR)
                 self.write(self.tin, TIN)
-                self.write(path, text.replace(before, after))
+                writer(path, text.replace(before, after))
                 changed = self.read_all()
 
                 result = self.patch()

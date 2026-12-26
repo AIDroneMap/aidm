@@ -2,7 +2,8 @@
 
 Usage: patch_dem2mesh.py <dem2mesh source folder>
 
-The repairs are in jmeshlib, the mesh library dem2mesh carries:
+The repairs are in jmeshlib, the mesh library dem2mesh carries, and in
+src/Simplify.h:
 
 - removeDuplicatedTriangles() splits a doubled triangle at its centre. When
   the centre is one of its vertices, splitTriangle() does nothing and the
@@ -12,6 +13,9 @@ The repairs are in jmeshlib, the mesh library dem2mesh carries:
 - removeTriangles(), removeEdges() and removeVertices() read the first node
   of an empty list, which is what a DSM with no triangle gives them.
 - The destructor released with free() what new had allocated.
+- Simplify::Vertex left border unset. update_mesh() reads it through
+  calculate_error() before setting it in iteration 0, so the first edge
+  errors depended on uninitialized memory. It now starts at 0.
 
 Every text replaced must occur exactly once. If one does not, the script
 stops the build and writes nothing. It accepts files it has already patched.
@@ -75,6 +79,12 @@ DESTRUCTOR = ("""\
 """)
 
 
+VERTEX_BORDER = (
+    "    struct Vertex { vec3f p;int tstart,tcount;SymetricMatrix q;int8_t border;};",
+    "    struct Vertex { vec3f p;int tstart,tcount;SymetricMatrix q;int8_t border = 0;};",
+)
+
+
 def empty_list(name):
     """The replacement that returns early when the list called name is empty."""
     return (f" n = {name}.head();\n do\n {{\n",
@@ -82,6 +92,7 @@ def empty_list(name):
 
 
 REPAIRS = {
+    "src/Simplify.h": [VERTEX_BORDER],
     SOURCES + "checkAndRepair.cpp": [SPLIT_FLAG, SPLIT],
     SOURCES + "tin.cpp": [DESTRUCTOR, empty_list("T"), empty_list("E"), empty_list("V")],
 }
@@ -90,7 +101,8 @@ REPAIRS = {
 def repair(content, replacements, name):
     """Return content with every replacement applied once, or stop the build."""
     for before, after in replacements:
-        # The pinned files have CRLF line endings.
+        # The pinned jmeshlib files have CRLF line endings; single-line
+        # replacements keep the line endings of their file.
         before, after = (text.replace("\n", "\r\n").encode() for text in (before, after))
         if content.count(before) == 1 and after not in content:
             content = content.replace(before, after)
