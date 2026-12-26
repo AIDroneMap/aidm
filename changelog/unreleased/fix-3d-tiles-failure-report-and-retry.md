@@ -1,1 +1,0 @@
-- Report missing `tileset.json` in 3D Tiles model generation, remove the incomplete model folder so the next start tries again, and keep the job running (#206). Evidence: `tests/test_ogctiles.py`.

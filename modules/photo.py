@@ -340,7 +340,7 @@ class ODM_Photo:
 
         try:
             self.width, self.height = get_image_size.get_image_size(_path_file)
-        except get_image_size.UnsupportedBandCountError as e:
+        except (get_image_size.UnsupportedBandCountError, get_image_size.NotATiffError) as e:
             raise PhotoUnsupportedException(str(e))
         except Exception as e:
             raise PhotoCorruptedException(str(e))

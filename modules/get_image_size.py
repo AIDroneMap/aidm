@@ -12,14 +12,26 @@ class UnsupportedBandCountError(ValueError):
     """Raised when a TIFF holds more than four bands in one file."""
 
 
+class NotATiffError(ValueError):
+    """Raised when a file is named as a TIFF and is something else."""
+
+
+# How a TIFF and a BigTIFF start, in both byte orders
+TIFF_SIGNATURES = (b"II*\0", b"MM\0*", b"II+\0", b"MM\0+")
+
+
+def _is_named_tiff(file_path):
+    return os.path.splitext(file_path)[1].lower() in (".tif", ".tiff")
+
+
 def _tiff_band_count(file_path):
     """Return the band count of a TIFF file using rasterio, or None."""
-    if os.path.splitext(file_path)[1].lower() not in (".tif", ".tiff"):
+    if not _is_named_tiff(file_path):
         return None
     import rasterio
     from rasterio.errors import RasterioError
     try:
-        with rasterio.open(file_path) as src:
+        with rasterio.open(file_path, driver="GTiff") as src:
             return src.count
     except (RasterioError, OSError):
         # Unreadable TIFFs keep the original reader error.
@@ -30,7 +42,12 @@ def get_image_size(file_path, fallback_on_error=True):
     """
     Return (width, height) for a given img file
     """
-    
+    # Later stages read these files with GDAL, which goes by the content
+    if _is_named_tiff(file_path):
+        with open(file_path, "rb") as f:
+            if f.read(4) not in TIFF_SIGNATURES:
+                raise NotATiffError("its name ends in %s, but the file is not a TIFF" % os.path.splitext(file_path)[1])
+
     try:
         if file_path[-4:].lower() in [".dng", ".raw", ".nef"]:
             with rawpy.imread(file_path) as img:
