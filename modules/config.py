@@ -174,12 +174,14 @@ def cluster_host_not_allowed_message(url):
     if scheme == "https" and port != 443:
         return (
             "Cluster URL uses https on port %d, but the client uses https "
-            "only on port 443 and http on every other port." % port
+            "only on port 443 and http on every other port. "
+            "AIDM_ALLOWED_CLUSTER_HOSTS accepts only matching scheme and port pairs." % port
         )
     if scheme == "http" and port == 443:
         return (
             "Cluster URL uses http on port 443, but the client uses https "
-            "only on port 443 and http on every other port."
+            "only on port 443 and http on every other port. "
+            "AIDM_ALLOWED_CLUSTER_HOSTS accepts only matching scheme and port pairs."
         )
     host_port = _format_cluster_host_port(target)
     return (

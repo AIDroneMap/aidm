@@ -86,6 +86,7 @@ class TestClusterUrlAllowed(unittest.TestCase):
         for url, expected, token in cases:
             with self.subTest(url=url):
                 message = config.cluster_host_not_allowed_message(url)
+                self.assertIn("AIDM_ALLOWED_CLUSTER_HOSTS", message)
                 self.assertIn(expected, message)
                 self.assertIn("https only on port 443", message)
                 self.assertIn("http on every other port", message)
@@ -290,6 +291,7 @@ class TestClusterConfigCli(unittest.TestCase):
                 self.assertEqual(cm.exception.code, 1)
                 mock_get.assert_not_called()
                 message = log_error.call_args[0][0]
+                self.assertIn("AIDM_ALLOWED_CLUSTER_HOSTS", message)
                 self.assertIn(expected_text, message)
                 self.assertNotIn("fake-for-tests", message)
 
@@ -345,6 +347,7 @@ class TestLocalRemoteExecutorGate(unittest.TestCase):
                     with self.assertRaises(system.ExitException) as cm:
                         remote.LocalRemoteExecutor(url)
                 mock_get.assert_not_called()
+                self.assertIn("AIDM_ALLOWED_CLUSTER_HOSTS", str(cm.exception))
                 self.assertIn(expected_text, str(cm.exception))
                 self.assertNotIn("fake-for-tests", str(cm.exception))
 
