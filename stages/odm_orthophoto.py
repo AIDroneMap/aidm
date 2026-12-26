@@ -142,6 +142,8 @@ class ODMOrthoPhotoStage(types.ODM_Stage):
                     pseudogeo.add_pseudo_georeferencing(tree.odm_orthophoto_render)
                     log.INFO("Renaming %s --> %s" % (tree.odm_orthophoto_render, tree.odm_orthophoto_tif))
                     os.replace(tree.odm_orthophoto_render, tree.odm_orthophoto_tif)
+                    if orthophoto.is_reflectance_job(args, reconstruction):
+                        orthophoto.set_nodata_value(tree.odm_orthophoto_tif, 0)
                 else:
                     log.WARNING("Could not generate an orthophoto (it did not render)")
         else:

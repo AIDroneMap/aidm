@@ -66,6 +66,14 @@ def normalize_xmp_tags(xtags):
             normalized[name] = value
     return normalized
 
+def rename_autel_tags(xtags):
+    """
+    Return a copy of one XMP block dict with drone-dji in place of the prefix drone.
+
+    Early firmware of the Autel XT705 writes the DJI tags under that prefix.
+    """
+    return {re.sub('^drone:', 'drone-dji:', name): value for name, value in xtags.items()}
+
 # The signature box that opens a JPEG XL container (ISO/IEC 18181-2)
 JXL_SIGNATURE = b'\x00\x00\x00\x0cJXL \r\n\x87\n'
 
@@ -261,9 +269,10 @@ class ODM_Photo:
         self.yaw = None
         self.pitch = None
         self.roll = None
-        # True when the angles are those of a gimbal, as DJI and Skydio drones
-        # write them. The roll then turns the camera around its viewing axis,
-        # clockwise seen from behind it, and leaves the viewing direction as it is
+        # True when the angles are those of a gimbal, as DJI, Autel, Skydio and
+        # Parrot drones write them. The roll then turns the camera around its
+        # viewing axis, clockwise seen from behind it, and leaves the viewing
+        # direction as it is
         self.gimbal_angles = False
         # OPK angles, computed from the camera angles and the position
         self.omega = None
@@ -340,7 +349,7 @@ class ODM_Photo:
 
         try:
             self.width, self.height = get_image_size.get_image_size(_path_file)
-        except get_image_size.UnsupportedBandCountError as e:
+        except (get_image_size.UnsupportedBandCountError, get_image_size.NotATiffError) as e:
             raise PhotoUnsupportedException(str(e))
         except Exception as e:
             raise PhotoCorruptedException(str(e))
@@ -445,10 +454,13 @@ class ODM_Photo:
             # Extract XMP tags
             f.seek(0)
             xmp = self.get_xmp(f)
+            autel_tags = False
 
             for raw_xtags in xmp:
                 try:
                     xtags = normalize_xmp_tags(raw_xtags)
+                    autel_tags = autel_tags or 'drone:GimbalPitchDegree' in xtags
+                    xtags = rename_autel_tags(xtags)
                     for key, value in xtags.items():
                         if key not in merged_xtags or value is not None:
                             merged_xtags[key] = value
@@ -638,15 +650,21 @@ class ODM_Photo:
             if self.gps_z_stddev is not None:
                 self.gps_z_stddev *= 2.0
 
+            if self.is_full_panorama(merged_xtags):
+                self.camera_projection = 'spherical'
+
             if self.camera_make.lower() in ['dji', 'hasselblad']:
+                self.read_gimbal_angles(merged_xtags)
+            elif autel_tags:
                 self.read_gimbal_angles(merged_xtags)
             elif not self.has_ypr():
                 self.read_skydio_angles(merged_xtags)
+                self.read_parrot_angles(merged_xtags)
 
             # Normalize to the conventions of the camera angles in __init__
             if self.has_ypr():
-                # DJI and Skydio pitch: -90 --> nadir camera, 0 --> camera looks at the horizon
-                if self.gimbal_angles or self.camera_make.lower() in ['dji', 'hasselblad']:
+                # DJI, Autel, Skydio and Parrot pitch: -90 --> nadir camera, 0 --> camera looks at the horizon
+                if self.gimbal_angles or autel_tags or self.camera_make.lower() in ['dji', 'hasselblad']:
                     self.pitch = 90 + self.pitch
 
                 # senseFly roll: 10 --> left side of the camera 10 degrees down
@@ -674,6 +692,23 @@ class ODM_Photo:
         self.compute_focal(tags, merged_xtags)
         self.drop_position_without_fix()
         self.compute_opk()
+
+    def is_full_panorama(self, xtags):
+        """
+        True when the GPano tags name an equirectangular image of the whole sphere.
+
+        The camera model of a panorama needs all 360 by 180 degrees, so a
+        panorama of a part of the sphere is none, and neither is a cropped
+        image that kept the tags: only the whole sphere is twice as wide as high.
+        """
+        if str(self.get_xmp_tag(xtags, 'GPano:ProjectionType')).lower() != 'equirectangular':
+            return False
+        for side in ('Width', 'Height'):
+            covered = self.get_xmp_tag(xtags, 'GPano:CroppedAreaImage%sPixels' % side)
+            full = self.get_xmp_tag(xtags, 'GPano:FullPano%sPixels' % side)
+            if covered != full:
+                return False
+        return abs(self.width - 2 * self.height) <= 2
 
     def read_gimbal_angles(self, xtags):
         """
@@ -714,7 +749,21 @@ class ODM_Photo:
         if not isinstance(orientation, dict):
             return
         orientation = normalize_xmp_tags(orientation)
-        values = [orientation.get('drone-skydio:' + name) for name in ('Yaw', 'Pitch', 'Roll')]
+        self.set_gimbal_angles([orientation.get('drone-skydio:' + name) for name in ('Yaw', 'Pitch', 'Roll')])
+
+    def read_parrot_angles(self, xtags):
+        """
+        Set yaw, pitch and roll from the camera angles of a Parrot drone.
+
+        They mean the same as the angles of a DJI gimbal. The Drone angles
+        next to them are those of the aircraft and say nothing about the camera.
+        """
+        names = ['drone-parrot:Camera%sDegree' % name for name in ('Yaw', 'Pitch', 'Roll')]
+        if any(name in xtags for name in names):
+            self.set_gimbal_angles([self.get_xmp_tag(xtags, name) for name in names])
+
+    def set_gimbal_angles(self, values):
+        """Set yaw, pitch and roll from tag values with the meaning of DJI gimbal angles, all three or none."""
         try:
             angles = [float(value) for value in values]
         except (TypeError, ValueError):
