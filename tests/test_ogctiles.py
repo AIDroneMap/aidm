@@ -104,6 +104,17 @@ class TestOgctiles(OgctilesTest):
             self.assertEqual(warnings, ["OGC 3D Tiles model %s already generated" % model_dir,
                                         "OGC 3D Tiles point cloud %s already generated" % pointcloud_dir])
 
+    def test_split_job_says_that_it_has_no_model_tiles(self):
+        tree, input_obj = self.make_tree()
+        os.remove(input_obj)
+        args = types.SimpleNamespace(max_concurrency=1)
+        with mock.patch.object(ogctiles.system, "run") as run, \
+                mock.patch.object(ogctiles.log, "WARNING") as warning:
+            ogctiles.build_3dtiles(args, tree, ODM_Reconstruction([]), split=True)
+        self.assertTrue(any(call.args[0].startswith("entwine ") for call in run.call_args_list))
+        warning.assert_called_once()
+        self.assertIn("no tiles of the 3D model in a split job", warning.call_args.args[0])
+
     def test_existing_partial_model_dir_is_rebuilt(self):
         tree, _ = self.make_tree()
         args = types.SimpleNamespace(max_concurrency=1)

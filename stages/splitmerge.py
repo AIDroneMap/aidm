@@ -190,13 +190,11 @@ class ODMSplitStage(types.ODM_Stage):
                             continue
 
                         log.INFO("Reconstructing %s" % sp)
-                        if args.rolling_shutter and self.journal is not None:
-                            # The correction writes into the features, which all
-                            # submodels share. A stop here starts the split over.
-                            self.journal.keep_steps(lambda s: s.startswith("reconstruct/"))
+                        if args.rolling_shutter:
+                            local_sp_octx.take_own_features(octx)
                         local_sp_octx.create_tracks(self.rerun())
                         local_sp_octx.reconstruct(args.sfm_algorithm, args.rolling_shutter, not args.sfm_no_partial, self.rerun())
-                        self.finish_step("features", "matches", "submodels", step)
+                        self.finish_step(step)
                 else:
                     lre = LocalRemoteExecutor(args.sm_cluster, args.sfm_algorithm, args.rolling_shutter, self.rerun(), self.journal)
                     lre.set_projects([os.path.abspath(os.path.join(p, "..")) for p in submodel_paths])

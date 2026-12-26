@@ -6,6 +6,7 @@ import os, shutil, sys, json, argparse, copy
 import yaml
 import numpy as np
 import pyproj
+import rasterio
 from pyproj import CRS, Transformer
 from scipy import spatial
 from modules import io
@@ -27,6 +28,10 @@ from modules.multispectral import get_photos_by_band
 from modules.gpu import has_gpu
 from opensfm import multiview, exif, pygeometry
 
+
+# The formats of a photo, by their names in GDAL. No build of GDAL has all of them.
+PHOTO_DRIVERS = {"AVIF", "BIGGIF", "BMP", "COG", "EXR", "GIF", "GTiff", "HEIF", "JP2OpenJPEG", "JPEG",
+                 "JPEGXL", "MEM", "PNG", "PNM", "SGI", "TGA", "WEBP"}
 
 # What the opensfm stage writes in its folder after the reconstruction.
 # A split job puts none of these in the folder of a submodel.
@@ -128,8 +133,12 @@ class OSFMContext:
 
     def run(self, command):
         osfm_bin = os.path.join(context.opensfm_path, 'bin', 'opensfm')
+        # OpenSfM lets GDAL find the format of a photo that Pillow cannot read
+        with rasterio.Env() as env:
+            other_drivers = sorted(set(env.drivers()) - PHOTO_DRIVERS)
         system.run('"%s" %s "%s"' %
-                    (osfm_bin, command, self.opensfm_project_path))
+                    (osfm_bin, command, self.opensfm_project_path),
+                   env_vars={"GDAL_SKIP": ",".join(other_drivers)})
 
     def is_reconstruction_done(self):
         tracks_file = os.path.join(self.opensfm_project_path, 'tracks.csv')
@@ -584,6 +593,22 @@ class OSFMContext:
 
     def path(self, *paths):
         return os.path.join(self.opensfm_project_path, *paths)
+
+    def take_own_features(self, job):
+        """
+        Give this submodel its own copy of the features and the matches of its
+        images. The rolling shutter correction writes into both, and the
+        submodels of a split on one machine share those of the job.
+        :param job OSFMContext of the whole job
+        """
+        with open(self.path("image_list.txt")) as f:
+            images = tuple(os.path.basename(line.strip()) for line in f if line.strip())
+        for folder in ["features", "matches"]:
+            remove(self.path(folder))
+            os.mkdir(self.path(folder))
+            for name in os.listdir(job.path(folder)):
+                if name.startswith(images):
+                    shutil.copyfile(job.path(folder, name), self.path(folder, name))
 
     def discard_reconstruction(self, with_features=False):
         """

@@ -37,9 +37,14 @@ deletes it.
 - **Rolling shutter.** The correction rewrites the features in place. The
   steps are forgotten before it starts, so a stop there computes the features
   again.
+  Each submodel of a split job on one machine corrects a copy of its own, so a
+  stop there starts only that submodel over.
 - **Disk space.** `--optimize-disk-space` deletes the inputs of a stage. This
   now happens after the stage is recorded as finished, because the stage
   cannot run again without them.
+  A submodel that ended has no journal. When it starts again and
+  `opensfm/tracks.csv` is deleted, its stages from `opensfm` to
+  `odm_georeferencing` that left results count as finished.
 - **Copies.** The folder of `--copy-to` lies outside the project. Its copies
   stay until the new results are there, and are replaced then.
 - **Values in memory.** A finished stage computes again what a later stage

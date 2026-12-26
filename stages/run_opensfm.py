@@ -273,7 +273,10 @@ class ODMOpenSfMStage(types.ODM_Stage):
         octx = OSFMContext(outputs['tree'].opensfm)
 
         for folder in ["features", "matches", "reports"]:
-            remove(octx.path(folder))
+            # A submodel on another machine has one empty file in its place,
+            # and is_submodel() knows it by that
+            if not os.path.isfile(octx.path(folder, "empty")):
+                remove(octx.path(folder))
 
         if self.stop_at_reconstruction(octx):
             return
