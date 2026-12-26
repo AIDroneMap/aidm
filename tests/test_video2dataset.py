@@ -6,6 +6,7 @@ import io
 from math import ceil
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -32,12 +33,12 @@ WIDTH, HEIGHT = 160, 120
 MTIME = 1700000000
 
 
-def write_video(path, frames, fps, seed, black=(), repeat=()):
-    """Write a small mp4 whose frames change all the time.
+def write_video(path, frames, fps, seed, black=(), repeat=(), fourcc="mp4v"):
+    """Write a small video whose frames change all the time.
     black: range of frame numbers that are all black.
     repeat: range of frame numbers that repeat the frame before the range."""
     rng = np.random.default_rng(seed)
-    writer = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"mp4v"), fps, (WIDTH, HEIGHT))
+    writer = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*fourcc), fps, (WIDTH, HEIGHT))
     assert writer.isOpened()
     last = None
     for i in range(frames):
@@ -531,8 +532,18 @@ class TestVideoContainerCheck(unittest.TestCase):
     def test_ordinary_video_frames_match_direct_capture(self):
         src_mp4 = os.path.join(self.root, "src.mp4")
         src_mov = os.path.join(self.root, "src.mov")
+        src_ts = os.path.join(self.root, "src.ts")
+        cut_ts = os.path.join(self.root, "src_cut.ts")
+        lead_ts = os.path.join(self.root, "src_lead.ts")
         write_video(src_mp4, 40, 10, seed=13)
         write_video(src_mov, 40, 10, seed=14)
+        write_video(src_ts, 40, 10, seed=15, fourcc="mp2v")
+        with open(src_ts, "rb") as f:
+            ts_bytes = f.read()
+        with open(cut_ts, "wb") as f:
+            f.write(ts_bytes[100:])
+        with open(lead_ts, "wb") as f:
+            f.write(b"\x00" * 300 + ts_bytes)
         variants = (
             ("clip.mp4", src_mp4),
             ("clip.MP4", src_mp4),
@@ -540,6 +551,10 @@ class TestVideoContainerCheck(unittest.TestCase):
             ("clip.LRV", src_mp4),
             ("clip.mov", src_mov),
             ("clip.MOV", src_mov),
+            ("clip.ts", src_ts),
+            ("clip.TS", src_ts),
+            ("cut.ts", cut_ts),
+            ("lead.ts", lead_ts),
         )
         for name, src in variants:
             with self.subTest(name=name):
@@ -554,6 +569,75 @@ class TestVideoContainerCheck(unittest.TestCase):
                 self.assertTrue(got_paths)
                 self.assertEqual([os.path.basename(p) for p in got_paths], [os.path.basename(p) for p in ref_paths])
                 self.assertEqual(read_dir(out_checked), read_dir(out_direct))
+
+    def test_extract_subtitles_matches_direct_ffmpeg(self):
+        fake_module = os.path.join(self.root, "modules", "video", "video2dataset.py")
+        warnings = []
+        with mock.patch("modules.video.video2dataset.__file__", fake_module), \
+             mock.patch("modules.video.video2dataset.log.WARNING", side_effect=warnings.append):
+            ffmpeg_bin = get_ffmpeg()
+        if ffmpeg_bin is None:
+            joined = "; ".join(warnings)
+            if "Cannot download" in joined:
+                self.skipTest("FFmpeg download unreachable: " + joined)
+            self.fail("get_ffmpeg failed: " + joined)
+
+        src_mp4 = os.path.join(self.root, "sub_src.mp4")
+        src_mov = os.path.join(self.root, "sub_src.mov")
+        write_video(src_mp4, 20, 10, seed=16)
+        write_video(src_mov, 20, 10, seed=17)
+        srt_in = os.path.join(self.root, "input.srt")
+        with open(srt_in, "w", encoding="utf-8") as f:
+            f.write(
+                "1\n00:00:00,000 --> 00:00:01,000\nFrame one café\n\n"
+                "2\n00:00:01,000 --> 00:00:02,000\nFrame two\n"
+            )
+        muxed_mp4 = os.path.join(self.root, "muxed.mp4")
+        muxed_mov = os.path.join(self.root, "muxed.mov")
+        muxed_lrv = os.path.join(self.root, "muxed.lrv")
+        subprocess.run(
+            [ffmpeg_bin, "-v", "error", "-y", "-i", src_mp4, "-i", srt_in, "-c:v", "copy", "-c:s", "mov_text", muxed_mp4],
+            check=True,
+        )
+        subprocess.run(
+            [ffmpeg_bin, "-v", "error", "-y", "-i", src_mov, "-i", srt_in, "-c:v", "copy", "-c:s", "mov_text", muxed_mov],
+            check=True,
+        )
+        subprocess.run(
+            [ffmpeg_bin, "-v", "error", "-y", "-i", src_mp4, "-i", srt_in, "-c:v", "copy", "-c:s", "mov_text", "-f", "mp4", muxed_lrv],
+            check=True,
+        )
+
+        cases = (
+            ("real.mp4", muxed_mp4),
+            ("real.MP4", muxed_mp4),
+            ("real.mov", muxed_mov),
+            ("real.MOV", muxed_mov),
+            ("real.lrv", muxed_lrv),
+            ("real.LRV", muxed_lrv),
+        )
+        for name, src in cases:
+            with self.subTest(name=name):
+                case_dir = os.path.join(self.root, "real_sub_" + name.replace(".", "_"))
+                os.makedirs(case_dir, exist_ok=True)
+                video = os.path.join(case_dir, name)
+                shutil.copy2(src, video)
+                direct_srt = os.path.join(case_dir, "direct.srt")
+                subprocess.run(
+                    [ffmpeg_bin, "-i", video, "-map", "0:s:0", "-f", "srt", direct_srt, "-y", "-hide_banner", "-loglevel", "panic"],
+                    check=True,
+                )
+                with open(direct_srt, "rb") as f:
+                    expected_bytes = f.read()
+                self.assertIn(b"Frame one caf", expected_bytes)
+
+                with mock.patch("modules.video.video2dataset.__file__", fake_module):
+                    extract_subtitles(video, overwrite=True)
+                got_srt = os.path.join(case_dir, os.path.splitext(name)[0] + ".srt")
+                with open(got_srt, "rb") as f:
+                    got_bytes = f.read()
+                self.assertEqual(got_bytes, expected_bytes)
+                self.assertFalse(os.path.exists(got_srt + ".tmp"))
 
     @unittest.skipIf(sys.platform == "win32", "uses a POSIX stand-in executable")
     def test_extract_subtitles_preserves_bytes_for_supported_containers(self):
