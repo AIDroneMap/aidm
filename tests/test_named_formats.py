@@ -15,6 +15,7 @@ from rasterio.errors import RasterioIOError
 from rasterio.transform import from_origin
 
 from modules import context # first: it puts pdal on the import path
+import pdal
 from modules import align
 from modules import system
 from modules.boundary import load_boundary
@@ -99,8 +100,30 @@ class TestRasters(unittest.TestCase):
                 dst.write(data if value is None else np.full_like(data, value))
             return path
 
+        def smaller(path):
+            with rasterio.open(path) as src:
+                return src.read(1, out_shape=(32, 32))
+
         plain = write("plain.tif")
-        self.assertEqual(align.without_overview_file(plain), plain)
+        plain_dir = os.path.join(self.root, "isolated_plain")
+        os.mkdir(plain_dir)
+        plain_copy = align.without_overview_file(plain, plain_dir)
+        self.assertEqual(plain_copy, os.path.join(plain_dir, "align.tif"))
+        self.assertEqual(os.listdir(plain_dir), ["align.tif"])
+
+        # A sibling .ovr or .aux.xml file is not copied or read
+        sibling_ovr = write("sibling.tif")
+        with rasterio.open(sibling_ovr + ".ovr", "w", driver="GTiff", width=32, height=32, count=1,
+                           dtype="float32") as dst:
+            dst.write(np.full((1, 32, 32), 9999, dtype=np.float32))
+        with open(sibling_ovr + ".aux.xml", "w", encoding="utf-8") as f:
+            f.write("<PAMDataset><Metadata><MDI key=\"SIDE\">yes</MDI></Metadata></PAMDataset>")
+        self.assertTrue((smaller(sibling_ovr) == 9999).all())
+        sibling_dir = os.path.join(self.root, "isolated_sibling")
+        os.mkdir(sibling_dir)
+        sibling_copy = align.without_overview_file(sibling_ovr, sibling_dir)
+        self.assertEqual(os.listdir(sibling_dir), ["align.tif"])
+        np.testing.assert_array_equal(smaller(sibling_copy), smaller(plain))
 
         # The overviews hold other values than the raster, to see which one is read
         named = write("named.tif")
@@ -110,16 +133,125 @@ class TestRasters(unittest.TestCase):
         with rasterio.open(named, "r+") as dst:
             dst.update_tags(ns="OVERVIEWS", OVERVIEW_FILE=overviews)
 
-        def smaller(path):
-            with rasterio.open(path) as src:
-                return src.read(1, out_shape=(32, 32))
-
         self.assertTrue((smaller(named) == 9999).all())
-        copy = align.without_overview_file(named)
+        named_dir = os.path.join(self.root, "isolated_named")
+        os.mkdir(named_dir)
+        copy = align.without_overview_file(named, named_dir)
+        self.assertEqual(os.listdir(named_dir), ["align.tif"])
         np.testing.assert_array_equal(smaller(copy), smaller(plain))
         with rasterio.open(copy) as src:
             self.assertEqual((src.crs.to_epsg(), src.nodata, src.transform.c), (32632, -1, 500000))
             np.testing.assert_array_equal(src.read(), data)
+
+    def _write_laz(self, path, srs="EPSG:32632"):
+        pts = np.zeros(4, dtype=[("X", np.float64), ("Y", np.float64), ("Z", np.float64)])
+        pts["X"] = [500000.0, 500010.0, 500000.0, 500010.0]
+        pts["Y"] = [5000000.0, 5000000.0, 4999990.0, 4999990.0]
+        pts["Z"] = [100.0, 101.0, 102.0, 103.0]
+        pdal.Pipeline(json.dumps([{
+            "type": "writers.las",
+            "filename": path,
+            "a_srs": srs,
+            "scale_x": 0.01,
+            "scale_y": 0.01,
+            "scale_z": 0.01,
+            "offset_x": 500000.0,
+            "offset_y": 4999990.0,
+            "offset_z": 0.0,
+        }]), arrays=[pts]).execute()
+
+    def _fake_codem(self, captured, fail=None):
+        def preprocess(conf):
+            captured["file"] = conf["FND_FILE"]
+            captured["dir"] = os.path.dirname(conf["FND_FILE"])
+            captured["entries"] = sorted(os.listdir(captured["dir"]))
+            if fail is not None:
+                raise fail
+            fnd = mock.Mock()
+            aoi = mock.Mock()
+            return fnd, aoi
+
+        fake = mock.Mock()
+        fake.CodemRunConfig = lambda fnd, aoi, OUTPUT_DIR: align.dataclasses.make_dataclass(
+            "Cfg", [("FND_FILE", str), ("AOI_FILE", str), ("OUTPUT_DIR", str)]
+        )(fnd, aoi, OUTPUT_DIR)
+        fake.preprocess.side_effect = preprocess
+        reg_result = mock.Mock(registration_parameters={"matrix": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]})
+        fake.coarse_registration.return_value = reg_result
+        fake.fine_registration.return_value = mock.Mock(
+            registration_parameters={"matrix": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]},
+            residual_vectors=[],
+            residual_origins=[],
+        )
+        identity_matrix = " ".join(str(float(v)) for v in np.eye(4).ravel())
+        fake.registration.ApplyRegistration.return_value.get_registration_transformation.return_value = mock.Mock(
+            options={"matrix": identity_matrix}
+        )
+        return fake
+
+    def test_compute_alignment_matrix_isolates_raster_and_cleans_up(self):
+        laz = os.path.join(self.root, "input.laz")
+        self._write_laz(laz, "EPSG:32632")
+        stats = os.path.join(self.root, "stats")
+
+        def write_geo(name, crs="EPSG:32632", transform=from_origin(500000, 5000000, 1, 1)):
+            path = os.path.join(self.root, name)
+            kw = dict(driver="GTiff", width=8, height=8, count=1, dtype="float32")
+            if crs is not None:
+                kw["crs"] = crs
+            if transform is not None:
+                kw["transform"] = transform
+            with rasterio.open(path, "w", **kw) as dst:
+                dst.write(np.ones((1, 8, 8), dtype=np.float32))
+            return path
+
+        # Same CRS: isolated copy inside stats dir, cleaned up after return
+        same = write_geo("same.tif", crs="EPSG:32632")
+        with open(same + ".aux.xml", "w", encoding="utf-8") as f:
+            f.write("<PAMDataset/>")
+        captured = {}
+        with mock.patch.object(align, "codem", self._fake_codem(captured)):
+            matrix = align.compute_alignment_matrix(laz, same, stats)
+        np.testing.assert_array_equal(matrix, np.eye(4))
+        self.assertEqual(os.path.dirname(captured["dir"]), stats)
+        self.assertEqual(captured["entries"], ["align.tif"])
+        self.assertFalse(os.path.exists(captured["dir"]))
+
+        # Different CRS: reprojected file is written into the same isolated dir, cleaned up after return
+        reproj = write_geo("reproj.tif", crs="EPSG:32633")
+        captured = {}
+        with mock.patch.object(align, "codem", self._fake_codem(captured)):
+            matrix = align.compute_alignment_matrix(laz, reproj, stats)
+        np.testing.assert_array_equal(matrix, np.eye(4))
+        self.assertEqual(os.path.dirname(captured["dir"]), stats)
+        self.assertEqual(captured["entries"], ["align.tif", "align_reprojected_tmp.tif"])
+        self.assertEqual(os.path.basename(captured["file"]), "align_reprojected_tmp.tif")
+        self.assertFalse(os.path.exists(captured["dir"]))
+
+        # Error from CODEM: isolated dir is still removed
+        captured = {}
+        with mock.patch.object(align, "codem", self._fake_codem(captured, fail=RuntimeError("boom"))):
+            with self.assertRaisesRegex(RuntimeError, "boom"):
+                align.compute_alignment_matrix(laz, same, stats)
+        self.assertFalse(os.path.exists(captured["dir"]))
+
+        # Position only in .aux.xml or .tfw or missing: stops with a clear message and leaves no temp dir
+        aux_only = write_geo("aux_only.tif", crs=None, transform=None)
+        with open(aux_only + ".aux.xml", "w", encoding="utf-8") as f:
+            f.write("<PAMDataset><SRS>EPSG:32632</SRS><GeoTransform>500000, 1, 0, 5000000, 0, -1</GeoTransform></PAMDataset>")
+        tfw_only = write_geo("tfw_only.tif", crs="EPSG:32632", transform=None)
+        with open(os.path.join(self.root, "tfw_only.tfw"), "w", encoding="utf-8") as f:
+            f.write("1.0\n0.0\n0.0\n-1.0\n500000.5\n4999999.5\n")
+        bare = write_geo("bare.tif", crs=None, transform=None)
+
+        for sidecar in (aux_only, tfw_only, bare):
+            with self.subTest(sidecar=os.path.basename(sidecar)):
+                fake_codem = self._fake_codem({})
+                with mock.patch.object(align, "codem", fake_codem):
+                    with self.assertRaisesRegex(ValueError, "no position of its own"):
+                        align.compute_alignment_matrix(laz, sidecar, stats)
+                fake_codem.preprocess.assert_not_called()
+                self.assertEqual([n for n in os.listdir(stats) if n.startswith("aidm-align-")], [])
 
     @unittest.skipIf(sys.platform == "win32", "the stand-in program is a POSIX script")
     def test_opensfm_reads_only_photo_formats(self):
