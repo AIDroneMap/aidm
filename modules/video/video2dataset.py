@@ -56,6 +56,25 @@ def _sha256_file(path):
     return digest.hexdigest()
 
 
+def _has_mpegts_sync(header):
+    # Accept standard 188-byte streams aligned at byte 0 with two packets.
+    if len(header) >= 189 and header[0] == MPEGTS_SYNC_BYTE and header[188] == MPEGTS_SYNC_BYTE:
+        return True
+    # Also accept shifted boundaries and 192-byte M2TS/BDAV or 204-byte FEC layouts
+    # when three consecutive sync bytes line up at one packet stride.
+    sync_byte = bytes((MPEGTS_SYNC_BYTE,))
+    for packet_size in (188, 192, 204):
+        limit = len(header) - 2 * packet_size
+        if limit <= 0:
+            continue
+        start = header.find(sync_byte, 0, limit)
+        while start != -1:
+            if header[start + packet_size] == MPEGTS_SYNC_BYTE and header[start + 2 * packet_size] == MPEGTS_SYNC_BYTE:
+                return True
+            start = header.find(sync_byte, start + 1, limit)
+    return False
+
+
 def check_video_container(file_path):
     """Return True when file_path starts with a header matching its video extension."""
     ext = os.path.splitext(file_path)[1].lower()
@@ -66,16 +85,8 @@ def check_video_container(file_path):
             return len(header) == 8 and header[4:8] in ISO_BMFF_BOX_TYPES
         if ext == ".ts":
             with open(file_path, "rb") as f:
-                header = f.read(409)
-            if len(header) >= 189 and header[0] == MPEGTS_SYNC_BYTE and header[188] == MPEGTS_SYNC_BYTE:
-                return True
-            # 192-byte M2TS/BDAV packets prepend a 4-byte timestamp before each 0x47 sync byte.
-            if len(header) >= 389 and header[4] == header[196] == header[388] == MPEGTS_SYNC_BYTE:
-                return True
-            # 204-byte packets append 16 FEC bytes after each 188-byte packet.
-            if len(header) >= 409 and header[0] == header[204] == header[408] == MPEGTS_SYNC_BYTE:
-                return True
-            return False
+                header = f.read(2048)
+            return _has_mpegts_sync(header)
     except OSError:
         return False
     return False
@@ -146,7 +157,14 @@ class Video2Dataset:
                 continue
 
             # get video info
-            video_info = get_video_info(input_file)
+            try:
+                video_info = get_video_info(input_file)
+            except ValueError as e:
+                log.WARNING("Skipping %s: %s" % (input_file, e))
+                continue
+            if video_info.frame_rate <= 0:
+                log.WARNING("Skipping %s: invalid frame rate %s" % (input_file, video_info.frame_rate))
+                continue
             log.INFO(video_info)
 
             # Set pseudo start time
@@ -407,12 +425,14 @@ def get_video_info(input_file):
 
     with _opencv_capture_options():
         video = cv2.VideoCapture(input_file)
-    basename = os.path.splitext(os.path.basename(input_file))[0]
-
-    total_frames = int(video.get(cv2.CAP_PROP_FRAME_COUNT))
-    frame_rate = video.get(cv2.CAP_PROP_FPS)
-
-    video.release()
+    try:
+        if not video.isOpened():
+            raise ValueError("Cannot open video stream or file: %s" % input_file)
+        basename = os.path.splitext(os.path.basename(input_file))[0]
+        total_frames = int(video.get(cv2.CAP_PROP_FRAME_COUNT))
+        frame_rate = video.get(cv2.CAP_PROP_FPS)
+    finally:
+        video.release()
 
     return collections.namedtuple("VideoInfo", ["total_frames", "frame_rate", "basename"])(total_frames, frame_rate, basename)
 
@@ -553,28 +573,28 @@ def get_ffmpeg(version = '7.0.2'):
             log.INFO("Downloading: %s%%" % int(progress))
             last_update = time.time()
 
-    with tempfile.TemporaryDirectory(prefix="ffmpeg-", dir=base_dir) as tmp_dir:
-        try:
+    try:
+        with tempfile.TemporaryDirectory(prefix="ffmpeg-", dir=base_dir) as tmp_dir:
             downloaded_file = download(url, tmp_dir, progress_callback=callback)
-        except Exception as e:
-            log.WARNING("Cannot download %s: %s" % (url, str(e)))
-            return None
 
-        actual_sha256 = _sha256_file(downloaded_file)
-        if actual_sha256 != expected_sha256:
-            log.WARNING("SHA-256 mismatch for %s: expected %s, got %s" % (url, expected_sha256, actual_sha256))
-            return None
+            actual_sha256 = _sha256_file(downloaded_file)
+            if actual_sha256 != expected_sha256:
+                log.WARNING("SHA-256 mismatch for %s: expected %s, got %s" % (url, expected_sha256, actual_sha256))
+                return None
 
-        if os.path.basename(downloaded_file).lower().endswith(".zip"):
-            log.INFO("Extracting %s ..." % downloaded_file)
-            with zipfile.ZipFile(downloaded_file, 'r') as z:
-                z.extractall(tmp_dir)
+            if os.path.basename(downloaded_file).lower().endswith(".zip"):
+                log.INFO("Extracting %s ..." % downloaded_file)
+                with zipfile.ZipFile(downloaded_file, 'r') as z:
+                    z.extractall(tmp_dir)
 
-        tmp_bin = os.path.join(tmp_dir, exe_name)
-        if not os.path.isfile(tmp_bin):
-            log.WARNING("Cannot find %s in downloaded archive" % exe_name)
-            return None
-        if not is_windows and not os.access(tmp_bin, os.X_OK):
-            os.chmod(tmp_bin, 0o755)
-        os.replace(tmp_bin, ffmpeg_bin)
-    return ffmpeg_bin
+            tmp_bin = os.path.join(tmp_dir, exe_name)
+            if not os.path.isfile(tmp_bin):
+                log.WARNING("Cannot find %s in downloaded archive" % exe_name)
+                return None
+            if not is_windows and not os.access(tmp_bin, os.X_OK):
+                os.chmod(tmp_bin, 0o755)
+            os.replace(tmp_bin, ffmpeg_bin)
+        return ffmpeg_bin
+    except Exception as e:
+        log.WARNING("Cannot download %s: %s" % (url, str(e)))
+        return None

@@ -1,7 +1,12 @@
+import collections
 import contextlib
+import datetime
 import hashlib
 import io
+from math import ceil
 import os
+import shutil
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -334,8 +339,22 @@ class TestVideoContainerCheck(unittest.TestCase):
         ts_192 = (b"\x00\x00\x00\x01" + b"\x47" + b"\x00" * 187) * 2 + b"\x00\x00\x00\x02\x47"
         # 204-byte FEC layout: 188-byte packet followed by 16 trailing bytes
         ts_204 = (b"\x47" + b"\x00" * 203) * 2 + b"\x47"
+        # Unaligned captures: cut mid-packet, leading bytes, and stray 0x47 before sync
+        ts_cut = (b"\x47" + b"\x00" * 187) * 4
+        ts_cut = ts_cut[100:]
+        ts_lead = b"\x00" * 300 + (b"\x47" + b"\x00" * 187) * 3
+        ts_payload_sync = b"\x00" * 10 + b"\x47" + b"\x00" * 20 + (b"\x47" + b"\x00" * 187) * 3
+        ts_cut_192 = ((b"\x00\x00\x00\x01\x47" + b"\x00" * 187) * 4)[50:]
         for ext in (".ts", ".TS"):
-            for label, data in (("188", ts_188), ("192", ts_192), ("204", ts_204)):
+            for label, data in (
+                ("188", ts_188),
+                ("192", ts_192),
+                ("204", ts_204),
+                ("cut", ts_cut),
+                ("lead", ts_lead),
+                ("payload_sync", ts_payload_sync),
+                ("cut_192", ts_cut_192),
+            ):
                 with self.subTest(ext=ext, layout=label):
                     path = self.write("clip_" + label + ext, data)
                     self.assertTrue(check_video_container(path))
@@ -400,11 +419,23 @@ class TestVideoContainerCheck(unittest.TestCase):
             "-y", "-hide_banner", "-loglevel", "panic",
         ])
 
+    def test_get_video_info_rejects_unopenable_video(self):
+        path = self.write("unopenable.mp4", b"\x00\x00\x00\x18ftypisom")
+        cap = mock.Mock()
+        cap.isOpened.return_value = False
+        with mock.patch("modules.video.video2dataset.cv2.VideoCapture", return_value=cap):
+            with self.assertRaises(ValueError) as raised:
+                get_video_info(path)
+        self.assertIn("unopenable.mp4", str(raised.exception))
+        cap.release.assert_called_once()
+
     def test_process_video_skips_mismatched_file_and_keeps_valid_video(self):
         bad = self.write("bad.mp4", b"not a video")
         good = os.path.join(self.root, "good.mp4")
         write_video(good, 40, 10, seed=7)
-        out = os.path.join(self.root, "frames")
+        out_mixed = os.path.join(self.root, "frames_mixed")
+        out_ref = os.path.join(self.root, "frames_ref")
+        ref_paths, _ = run([good], out_ref, None)
         seen = []
         real_capture = cv2.VideoCapture
 
@@ -415,37 +446,156 @@ class TestVideoContainerCheck(unittest.TestCase):
         with mock.patch("modules.video.video2dataset.cv2.VideoCapture", side_effect=spy_capture), \
              mock.patch("modules.video.video2dataset.log.WARNING") as warn, \
              contextlib.redirect_stdout(io.StringIO()):
-            paths = Video2Dataset(input=[bad, good], output=out).ProcessVideo()
+            paths = Video2Dataset(input=[bad, good], output=out_mixed).ProcessVideo()
 
-        self.assertTrue(paths)
+        self.assertEqual([os.path.basename(p) for p in paths], [os.path.basename(p) for p in ref_paths])
+        self.assertEqual(read_dir(out_mixed), read_dir(out_ref))
         self.assertEqual(seen, [good, good])
         warn.assert_called_once()
         self.assertIn("bad.mp4", warn.call_args[0][0])
 
     def test_process_video_continues_when_capture_fails_to_open(self):
+        good_a = os.path.join(self.root, "good_a.mp4")
+        good_b = os.path.join(self.root, "good_b.mp4")
         unopenable = self.write("unopenable.mp4", b"\x00\x00\x00\x18ftypisom")
-        good = os.path.join(self.root, "good.mp4")
-        write_video(good, 40, 10, seed=9)
-        out = os.path.join(self.root, "frames")
+        write_video(good_a, 40, 10, seed=9)
+        write_video(good_b, 40, 10, seed=10)
         real_capture = cv2.VideoCapture
-        calls = {"unopenable": 0}
 
-        def fake_capture(path):
-            if path == unopenable:
-                calls["unopenable"] += 1
-                cap = mock.Mock()
-                if calls["unopenable"] == 1:
-                    cap.get.side_effect = [10, 10.0]
-                cap.isOpened.return_value = False
-                return cap
-            return real_capture(path)
+        for label, is_opened in (("unopenable", False), ("zero_fps", True)):
+            with self.subTest(case=label):
+                out = os.path.join(self.root, "frames_" + label)
 
-        with mock.patch("modules.video.video2dataset.cv2.VideoCapture", side_effect=fake_capture), \
-             contextlib.redirect_stdout(io.StringIO()):
-            paths = Video2Dataset(input=[unopenable, good], output=out).ProcessVideo()
+                def fake_capture(path, is_opened=is_opened):
+                    if path == unopenable:
+                        cap = mock.Mock()
+                        cap.get.return_value = 0
+                        cap.isOpened.return_value = is_opened
+                        return cap
+                    return real_capture(path)
 
-        self.assertTrue(paths)
-        self.assertEqual(calls["unopenable"], 2)
+                with mock.patch("modules.video.video2dataset.cv2.VideoCapture", side_effect=fake_capture), \
+                     mock.patch("modules.video.video2dataset.log.WARNING") as warn, \
+                     contextlib.redirect_stdout(io.StringIO()):
+                    paths = Video2Dataset(input=[good_a, unopenable, good_b], output=out).ProcessVideo()
+
+                names = [os.path.basename(p) for p in paths]
+                self.assertTrue(any(n.startswith("good_a_") for n in names), names)
+                self.assertTrue(any(n.startswith("good_b_") for n in names), names)
+                warn.assert_called_once()
+                self.assertIn("unopenable.mp4", warn.call_args[0][0])
+
+    def _extract_frames_directly(self, video_path, output_dir):
+        """Read video_path with plain cv2.VideoCapture and save frames with the same selection."""
+        os.makedirs(output_dir, exist_ok=True)
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("OPENCV_FFMPEG_CAPTURE_OPTIONS", None)
+            cap = cv2.VideoCapture(video_path)
+        self.assertTrue(cap.isOpened())
+        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        frame_rate = cap.get(cv2.CAP_PROP_FPS)
+        basename = os.path.splitext(os.path.basename(video_path))[0]
+        video_info = collections.namedtuple("VideoInfo", ["total_frames", "frame_rate", "basename"])(
+            total_frames, frame_rate, basename
+        )
+        ref = Video2Dataset(input=[video_path], output=output_dir, use_loc_parsers=False)
+        ref.limited = False
+        ref.temp_dir = None
+        ref.pending = []
+        ref.global_idx = 0
+        ref.date_now = datetime.datetime.fromtimestamp(os.path.getmtime(video_path))
+        ref.frames_memory = []
+        window_size = max(round(frame_rate / 4.0), 1)
+        window = []
+        paths = []
+        while cap.isOpened():
+            ret, frame = cap.read()
+            if not ret:
+                break
+            gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+            h, w = gray.shape
+            res = ref.internal_resolution
+            if res < w or res < h:
+                factor = res / max(w, h)
+                gray = cv2.resize(gray, (int(ceil(w * factor)), int(ceil(h * factor))), interpolation=cv2.INTER_AREA)
+            window.append((ref.frame_index, ref.CalculateSharpness(gray), frame, gray))
+            ref.frame_index += 1
+            if len(window) >= window_size:
+                paths.extend(ref.ProcessFrame(window, video_info, None))
+                window = []
+        if window:
+            paths.extend(ref.ProcessFrame(window, video_info, None))
+        cap.release()
+        return paths
+
+    def test_ordinary_video_frames_match_direct_capture(self):
+        src_mp4 = os.path.join(self.root, "src.mp4")
+        src_mov = os.path.join(self.root, "src.mov")
+        write_video(src_mp4, 40, 10, seed=13)
+        write_video(src_mov, 40, 10, seed=14)
+        variants = (
+            ("clip.mp4", src_mp4),
+            ("clip.MP4", src_mp4),
+            ("clip.lrv", src_mp4),
+            ("clip.LRV", src_mp4),
+            ("clip.mov", src_mov),
+            ("clip.MOV", src_mov),
+        )
+        for name, src in variants:
+            with self.subTest(name=name):
+                path = os.path.join(self.root, name)
+                shutil.copy2(src, path)
+                os.utime(path, (MTIME, MTIME))
+                out_checked = os.path.join(self.root, "checked_" + name.replace(".", "_"))
+                out_direct = os.path.join(self.root, "direct_" + name.replace(".", "_"))
+                ref_paths = self._extract_frames_directly(path, out_direct)
+                with contextlib.redirect_stdout(io.StringIO()):
+                    got_paths = Video2Dataset(input=[path], output=out_checked, use_loc_parsers=False).ProcessVideo()
+                self.assertTrue(got_paths)
+                self.assertEqual([os.path.basename(p) for p in got_paths], [os.path.basename(p) for p in ref_paths])
+                self.assertEqual(read_dir(out_checked), read_dir(out_direct))
+
+    @unittest.skipIf(sys.platform == "win32", "uses a POSIX stand-in executable")
+    def test_extract_subtitles_preserves_bytes_for_supported_containers(self):
+        expected_srt = (
+            "1\n00:00:00,000 --> 00:00:01,000\nFrame one café\n\n"
+            "2\n00:00:01,000 --> 00:00:02,000\nFrame two\n"
+        ).encode("utf-8")
+        fixture_path = self.write("expected.srt", expected_srt)
+        script = os.path.join(self.root, "ffmpeg")
+        with open(script, "w", encoding="utf-8") as f:
+            f.write(
+                "#!%s\n"
+                "import shutil, sys\n"
+                "assert sys.argv[1:3] == ['-format_whitelist', %r]\n"
+                "assert sys.argv[3] == '-i'\n"
+                "shutil.copyfile(%r, sys.argv[sys.argv.index('-f') + 2])\n"
+                % (sys.executable, VIDEO_FORMAT_WHITELIST, fixture_path)
+            )
+        os.chmod(script, 0o755)
+        ts_cut = ((b"\x47" + b"\x00" * 187) * 4)[100:]
+        cases = (
+            ("sub.mp4", b"\x00\x00\x00\x18ftypisom"),
+            ("sub.MP4", b"\x00\x00\x00\x18ftypisom"),
+            ("sub.mov", b"\x00\x00\x00\x14ftypqt  "),
+            ("sub.MOV", b"\x00\x00\x00\x14ftypqt  "),
+            ("sub.lrv", b"\x00\x00\x00\x18ftypisom"),
+            ("sub.ts", (b"\x47" + b"\x00" * 187) * 3),
+            ("cut.TS", ts_cut),
+        )
+        for name, header in cases:
+            with self.subTest(name=name):
+                sub_dir = os.path.join(self.root, "sub_" + name.replace(".", "_"))
+                os.makedirs(sub_dir, exist_ok=True)
+                video = os.path.join(sub_dir, name)
+                with open(video, "wb") as f:
+                    f.write(header)
+                with mock.patch("modules.video.video2dataset.get_ffmpeg", return_value=script):
+                    extract_subtitles(video, overwrite=True)
+                srt = os.path.join(sub_dir, os.path.splitext(name)[0] + ".srt")
+                self.assertEqual(os.listdir(sub_dir), sorted([name, os.path.basename(srt)]))
+                with open(srt, "rb") as f:
+                    self.assertEqual(f.read(), expected_srt)
 
     def test_opencv_capture_options_set_and_restored(self):
         good = os.path.join(self.root, "good.mp4")
@@ -590,6 +740,41 @@ class TestGetFfmpegChecksum(unittest.TestCase):
 
         self.assertIsNone(result)
         self.assertEqual(seen_urls, [FFMPEG_DOWNLOADS[("7.0.2", "arm64")][0]])
+
+    def test_temp_dir_and_replace_errors_return_none_with_warning(self):
+        with mock.patch("modules.video.video2dataset.__file__", self.fake_module), \
+             mock.patch("modules.video.video2dataset.sys.platform", "linux"), \
+             mock.patch("modules.video.video2dataset.platform.machine", return_value="x86_64"), \
+             mock.patch("modules.video.video2dataset.tempfile.TemporaryDirectory", side_effect=PermissionError("read-only")), \
+             mock.patch("modules.video.video2dataset.log.WARNING") as warn:
+            result = get_ffmpeg()
+        self.assertIsNone(result)
+        warn.assert_called_once()
+        self.assertIn(FFMPEG_DOWNLOADS[("7.0.2", "amd64")][0], warn.call_args[0][0])
+
+        payload = self.make_zip(b"verified-ffmpeg")
+        digest = hashlib.sha256(payload).hexdigest()
+        url = "https://example.com/ffmpeg-7.0.2-amd64.zip"
+
+        def fake_download(dl_url, dest, progress_callback=None):
+            zip_path = os.path.join(dest, "ffmpeg.zip")
+            with open(zip_path, "wb") as f:
+                f.write(payload)
+            return zip_path
+
+        pins = {("7.0.2", "amd64"): (url, digest)}
+        with mock.patch("modules.video.video2dataset.__file__", self.fake_module), \
+             mock.patch("modules.video.video2dataset.sys.platform", "linux"), \
+             mock.patch("modules.video.video2dataset.platform.machine", return_value="x86_64"), \
+             mock.patch.dict(FFMPEG_DOWNLOADS, pins, clear=True), \
+             mock.patch("modules.video.video2dataset.download", side_effect=fake_download), \
+             mock.patch("modules.video.video2dataset.os.replace", side_effect=OSError("busy")), \
+             mock.patch("modules.video.video2dataset.log.WARNING") as warn:
+            result = get_ffmpeg()
+        self.assertIsNone(result)
+        warn.assert_called_once()
+        self.assertIn(url, warn.call_args[0][0])
+        self.assertEqual(os.listdir(self.base_dir), [])
 
 
 if __name__ == "__main__":
