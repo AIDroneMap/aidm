@@ -14,12 +14,13 @@ from modules.geo import GeoFile
 from shutil import copyfile
 from modules import progress
 from modules import boundary
+from modules.config import processopts
 from modules.journal import write_atomic
 from modules import ai
 from modules.skyremoval.skyfilter import SkyFilter
 from modules.bgfilter import BgFilter
 from modules.concurrency import parallel_map, max_workers_for_memory
-from modules.video.video2dataset import Video2Dataset, extract_subtitles
+from modules.video.video2dataset import Video2Dataset, extract_subtitles, get_video_info
 
 def save_images_database(photos, database_file):
     with open(database_file, 'w') as f:
@@ -65,6 +66,46 @@ def load_images_database(database_file, images_dir=None):
         result.append(p)
 
     return result
+
+def check_names(names, what, hint=""):
+    """
+    Raise ExitException if the compiled tools cannot open files with these names
+    :param what the files as the message calls them, such as "photos"
+    :param hint what else the user has to do
+    """
+    names = sorted(n for n in names if not system.compiled_tools_can_open(n))
+    if names:
+        more = len(names) - image_files.NAMES_IN_LOG
+        raise system.ExitException(
+            "Cannot use %s of the %s: %s%s. Their names hold letters outside a to z, such as accents, and the "
+            "programs that make the point cloud and the textures cannot open such files on this Windows system. "
+            "Rename them with only plain letters (a to z, no accents), digits and common signs, and try again.%s"
+            % (len(names), what, ", ".join(names[:image_files.NAMES_IN_LOG]), " and %s more" % more if more > 0 else "", hint)
+        )
+
+def opens_photos_by_name(args, split=False):
+    """Does the run get to the first stage whose program fails on a name that compiled_tools_can_open() refuses?"""
+    if split:
+        first = "split" # It runs every stage on the submodels
+    else:
+        first = "mvs_texturing" if args.fast_orthophoto else "openmvs"
+    return processopts.index(args.rerun or args.end_with) >= processopts.index(first)
+
+def check_photo_names(photos, args):
+    """Raise ExitException if a compiled tool cannot open a photo that this run uses"""
+    if all(system.compiled_tools_can_open(p.filename) for p in photos):
+        return
+
+    # Leave out what the job leaves out: redundant and incomplete bands, and in a split job photos without a position
+    used = types.ODM_Reconstruction(photos)
+    groups_file = args.split_image_groups if 'split_image_groups_is_set' in args else os.path.join(args.project_path, "image_groups.txt")
+    has_groups = os.path.isfile(groups_file)
+    split = has_groups or (len(used.photos) > args.split and used.has_mostly_geotagged_photos())
+    if split and used.has_mostly_geotagged_photos():
+        used.leave_out_photos_without_position(args.primary_band)
+
+    if opens_photos_by_name(args, split):
+        check_names([p.filename for p in used.photos], "photos", " Change the names in a geo or GCP file too.")
 
 class ODMLoadDatasetStage(types.ODM_Stage):
     writes = ["images.json", "img_list.txt",
@@ -187,6 +228,10 @@ class ODMLoadDatasetStage(types.ODM_Stage):
                     os.remove(frames_db_file)
                 
                 if len(video_files) > 0:
+                    # The frames take the name of their video. A video that cannot be read gives none.
+                    if opens_photos_by_name(args):
+                        check_names([os.path.basename(f) for f in video_files if get_video_info(f).total_frames > 0], "videos")
+
                     log.INFO("Found video files (%s), extracting frames" % len(video_files))
 
                     for f in video_files:
@@ -262,6 +307,9 @@ class ODMLoadDatasetStage(types.ODM_Stage):
 
                     for p in photos:
                         p.override_camera_projection(args.camera_lens)
+
+                # Before the masks, which can take long
+                check_photo_names(photos, args)
 
                 # Automatic sky removal
                 if args.sky_removal:
@@ -371,6 +419,7 @@ class ODMLoadDatasetStage(types.ODM_Stage):
         else:
             # We have an images database, just load it
             photos = load_images_database(images_database_file, images_dir)
+            check_photo_names(photos, args)
 
             # A project of an older version: remember its images from now on
             if record is None and source_files:
