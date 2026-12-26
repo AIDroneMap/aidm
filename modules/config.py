@@ -137,7 +137,10 @@ def url_string(string):
 def _parse_cluster_target(url):
     if not isinstance(url, str):
         return None
-    parsed = urlsplit(url)
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return None
     scheme = parsed.scheme.lower()
     if scheme not in ("http", "https") or not parsed.hostname:
         return None
@@ -149,10 +152,11 @@ def _parse_cluster_target(url):
         port = 443 if scheme == "https" else 80
     return scheme, parsed.hostname.lower(), port
 
-def _format_cluster_host_port(url):
-    target = _parse_cluster_target(url)
-    if target is None:
-        return None
+def _cluster_scheme_port_mismatch(scheme, port):
+    # PyODM 1.5.12 selects https only on port 443 and http on every other port.
+    return (scheme == "https" and port != 443) or (scheme == "http" and port == 443)
+
+def _format_cluster_host_port(target):
     _, host, port = target
     if ":" in host:
         return "[%s]:%d" % (host, port)
@@ -160,16 +164,28 @@ def _format_cluster_host_port(url):
 
 def cluster_host_not_allowed_message(url):
     """Return the refusal message for --sm-cluster without query parameters or tokens."""
-    host_port = _format_cluster_host_port(url)
-    if host_port:
+    target = _parse_cluster_target(url)
+    if target is None:
         return (
-            "Cluster node %s is not listed in AIDM_ALLOWED_CLUSTER_HOSTS. "
-            "Set AIDM_ALLOWED_CLUSTER_HOSTS=%s to allow it."
-            % (host_port, host_port)
+            "Cluster URL is not allowed by AIDM_ALLOWED_CLUSTER_HOSTS. "
+            "Use an http or https URL and set AIDM_ALLOWED_CLUSTER_HOSTS=host:port."
         )
+    scheme, _, port = target
+    if scheme == "https" and port != 443:
+        return (
+            "Cluster URL uses https on port %d, but the client uses https "
+            "only on port 443 and http on every other port." % port
+        )
+    if scheme == "http" and port == 443:
+        return (
+            "Cluster URL uses http on port 443, but the client uses https "
+            "only on port 443 and http on every other port."
+        )
+    host_port = _format_cluster_host_port(target)
     return (
-        "Cluster URL is not allowed by AIDM_ALLOWED_CLUSTER_HOSTS. "
-        "Use an http or https URL and set AIDM_ALLOWED_CLUSTER_HOSTS=host:port."
+        "Cluster node %s is not listed in AIDM_ALLOWED_CLUSTER_HOSTS. "
+        "Set AIDM_ALLOWED_CLUSTER_HOSTS=%s to allow it."
+        % (host_port, host_port)
     )
 
 def cluster_url_allowed(url, environ=None):
@@ -178,6 +194,8 @@ def cluster_url_allowed(url, environ=None):
     if target is None:
         return False
     url_scheme, url_host, url_port = target
+    if _cluster_scheme_port_mismatch(url_scheme, url_port):
+        return False
 
     env = os.environ if environ is None else environ
     raw = env.get("AIDM_ALLOWED_CLUSTER_HOSTS", "")
@@ -186,7 +204,10 @@ def cluster_url_allowed(url, environ=None):
         if not entry:
             continue
         has_scheme = "://" in entry
-        entry_parsed = urlsplit(entry if has_scheme else "%s://%s" % (url_scheme, entry))
+        try:
+            entry_parsed = urlsplit(entry if has_scheme else "%s://%s" % (url_scheme, entry))
+        except ValueError:
+            continue
         entry_scheme = entry_parsed.scheme.lower()
         if entry_scheme not in ("http", "https") or not entry_parsed.hostname:
             continue
@@ -908,7 +929,8 @@ def config(argv=None, parser=None):
                             'the AIDM_ALLOWED_CLUSTER_HOSTS environment variable '
                             '(comma-separated host, host:port, or scheme://host[:port], '
                             'for example AIDM_ALLOWED_CLUSTER_HOSTS=node.example.com:3000) '
-                            'are allowed. Default: %(default)s')
+                            'are allowed. The client uses https only on port 443 and '
+                            'http on every other port. Default: %(default)s')
 
     parser.add_argument('--merge',
                     metavar='<string>',

@@ -76,7 +76,7 @@ Without `--gpus`, or on a machine without an NVIDIA GPU, the GPU image processes
 
 ### Split jobs with a cluster node
 
-`--sm-cluster` contacts only addresses listed in the `AIDM_ALLOWED_CLUSTER_HOSTS` environment variable. Without that setting, the engine refuses `--sm-cluster` and prints the `host:port` value to set. Entries are comma-separated and accept `host`, `host:port`, or `scheme://host[:port]` (`http` and `https` only). For example:
+`--sm-cluster` contacts only addresses listed in the `AIDM_ALLOWED_CLUSTER_HOSTS` environment variable. Without that setting, the engine refuses `--sm-cluster` and prints the `host:port` value to set. Entries are comma-separated and accept `host`, `host:port`, or `scheme://host[:port]` (`http` and `https` only). The client uses `https` only on port `443` and `http` on every other port, so `https` URLs on another port and `http` URLs on port `443` are refused. For example:
 
 ```
 docker run -ti --rm -e AIDM_ALLOWED_CLUSTER_HOSTS=node.example.com:3000 -v /home/you/datasets:/datasets ghcr.io/aidronemap/aidm:0.4.0 --project-path /datasets project --split 500 --sm-cluster http://node.example.com:3000

@@ -1,6 +1,7 @@
 import os
 import unittest
 from unittest import mock
+from urllib.parse import urlsplit
 
 from modules import config
 from modules import osfm
@@ -35,7 +36,15 @@ class TestClusterUrlAllowed(unittest.TestCase):
             ("case insensitive host", "http://NODE.EXAMPLE.COM:3000", "node.example.com:3000", True),
             ("case insensitive entry", "http://node.example.com:3000", "NODE.EXAMPLE.COM:3000", True),
             ("host and port with query token", "http://node.example.com:3000/?token=fake-for-tests-abc123", "node.example.com:3000", True),
-            ("scheme entry with trailing slash", "https://node.example.com:8443/?token=fake-for-tests-abc123", "https://node.example.com:8443/", True),
+            ("https on port 443 with trailing slash", "https://node.example.com:443/?token=fake-for-tests-abc123", "https://node.example.com:443/", True),
+            ("https on non-443 port refused with scheme entry", "https://node.example.com:8443/?token=fake-for-tests-abc123", "https://node.example.com:8443/", False),
+            ("https on non-443 port refused with host port entry", "https://node.example.com:8443", "node.example.com:8443", False),
+            ("http on port 443 refused with scheme entry", "http://node.example.com:443", "http://node.example.com:443", False),
+            ("http on port 443 refused with host port entry", "http://node.example.com:443", "node.example.com:443", False),
+            ("malformed bracketed entries ignored before valid entry", "http://node.example.com:3000", "[::1, ], node:3000], node.example.com:3000", True),
+            ("malformed bracketed entries only", "http://node.example.com:3000", "[::1, ], node:3000]", False),
+            ("malformed bracketed url", "http://[::1/?token=fake-for-tests-bad001", "node.example.com", False),
+            ("malformed closing bracket url", "http://node:3000]/", "node:3000", False),
             ("comma list with whitespace", "http://b.example.com:3000", " a.example.com , , b.example.com:3000 ", True),
             ("non-string url", None, "node.example.com", False),
             ("missing scheme url", "node.example.com:3000", "node.example.com:3000", False),
@@ -68,6 +77,27 @@ class TestClusterUrlAllowed(unittest.TestCase):
     def test_refusal_message_formats_ipv6_host_and_port(self):
         message = config.cluster_host_not_allowed_message("http://[::1]:3000")
         self.assertIn("AIDM_ALLOWED_CLUSTER_HOSTS=[::1]:3000", message)
+
+    def test_refusal_message_for_scheme_port_mismatch_omits_query_token(self):
+        cases = [
+            ("https://node.example.com:8443/?token=fake-for-tests-tls001", "https on port 8443", "fake-for-tests-tls001"),
+            ("http://node.example.com:443/?token=fake-for-tests-tls002", "http on port 443", "fake-for-tests-tls002"),
+        ]
+        for url, expected, token in cases:
+            with self.subTest(url=url):
+                message = config.cluster_host_not_allowed_message(url)
+                self.assertIn(expected, message)
+                self.assertIn("https only on port 443", message)
+                self.assertIn("http on every other port", message)
+                self.assertNotIn(token, message)
+                self.assertNotIn("token", message)
+
+    def test_refusal_message_for_malformed_url_omits_query_token(self):
+        token = "fake-for-tests-bad002"
+        message = config.cluster_host_not_allowed_message("http://[::1/?token=" + token)
+        self.assertIn("AIDM_ALLOWED_CLUSTER_HOSTS", message)
+        self.assertNotIn(token, message)
+        self.assertNotIn("token", message)
 
 
 class TestClusterConfigCli(unittest.TestCase):
@@ -199,6 +229,70 @@ class TestClusterConfigCli(unittest.TestCase):
         self.assertIn("AIDM_ALLOWED_CLUSTER_HOSTS", help_text)
         self.assertIn("AIDM_ALLOWED_CLUSTER_HOSTS=node.example.com:3000", help_text)
 
+    def test_malformed_entry_does_not_block_valid_entry(self):
+        url = "http://node.example.com:3000"
+        from_url, log_error, exc = self._run_config(
+            url,
+            {"AIDM_ALLOWED_CLUSTER_HOSTS": "[::1, ], node:3000], node.example.com:3000"},
+        )
+        self.assertIsNone(exc)
+        log_error.assert_not_called()
+        from_url.assert_called_once_with(url)
+
+    def test_real_client_scheme_matches_gate(self):
+        def fake_info_response():
+            response = mock.Mock()
+            response.status_code = 200
+            response.headers = {"Content-Type": "application/json"}
+            response.json.return_value = {
+                "version": "0.4.0",
+                "taskQueueCount": 0,
+                "totalMemory": 1024,
+                "availableMemory": 1024,
+                "cpuCores": 4,
+                "maxImages": None,
+                "maxParallelTasks": 1,
+                "engine": "odm",
+                "engineVersion": "0.4.0",
+            }
+            return response
+
+        allowed_cases = [
+            ("http://node.example.com:3000/?token=fake-for-tests-real01", "node.example.com:3000", "http", 3000),
+            ("https://node.example.com:443/?token=fake-for-tests-real02", "https://node.example.com:443", "https", 443),
+            ("https://node.example.com/?token=fake-for-tests-real03", "node.example.com", "https", 443),
+        ]
+        for url, allowlist, expected_scheme, expected_port in allowed_cases:
+            with self.subTest(case="allowed", url=url):
+                config.args = None
+                with mock.patch.dict(os.environ, {"AIDM_ALLOWED_CLUSTER_HOSTS": allowlist}, clear=True), \
+                        mock.patch("pyodm.api.requests.get", return_value=fake_info_response()) as mock_get:
+                    config.config(["--project-path", "/tmp", "project", "--sm-cluster", url])
+                mock_get.assert_called_once()
+                requested = urlsplit(mock_get.call_args[0][0])
+                self.assertEqual(requested.scheme, expected_scheme)
+                self.assertEqual(requested.hostname, "node.example.com")
+                actual_port = requested.port if requested.port is not None else (443 if requested.scheme == "https" else 80)
+                self.assertEqual(actual_port, expected_port)
+
+        refused_cases = [
+            ("https://node.example.com:8443/?token=fake-for-tests-real04", "https://node.example.com:8443", "https on port 8443"),
+            ("http://node.example.com:443/?token=fake-for-tests-real05", "http://node.example.com:443", "http on port 443"),
+        ]
+        for url, allowlist, expected_text in refused_cases:
+            with self.subTest(case="refused", url=url):
+                config.args = None
+                with mock.patch.dict(os.environ, {"AIDM_ALLOWED_CLUSTER_HOSTS": allowlist}, clear=True), \
+                        mock.patch("pyodm.api.requests.get") as mock_get, \
+                        mock.patch("modules.config.log.ERROR") as log_error:
+                    with self.assertRaises(SystemExit) as cm:
+                        config.config(["--project-path", "/tmp", "project", "--sm-cluster", url])
+                self.assertEqual(cm.exception.code, 1)
+                mock_get.assert_not_called()
+                message = log_error.call_args[0][0]
+                self.assertIn(expected_text, message)
+                self.assertNotIn("fake-for-tests", message)
+
 
 class TestLocalRemoteExecutorGate(unittest.TestCase):
     def test_refused_without_allowlist(self):
@@ -224,6 +318,35 @@ class TestLocalRemoteExecutorGate(unittest.TestCase):
             lre = remote.LocalRemoteExecutor(url)
         from_url.assert_called_once_with(url)
         self.assertTrue(lre.node_online)
+
+    def test_refused_for_malformed_url_raises_exit_exception(self):
+        token = "fake-for-tests-lre003"
+        for url in (
+            "http://[::1/?token=" + token,
+            "http://node:3000]/?token=" + token,
+        ):
+            with self.subTest(url=url):
+                with mock.patch.dict(os.environ, {"AIDM_ALLOWED_CLUSTER_HOSTS": "node.example.com:3000"}, clear=True), \
+                        mock.patch("modules.remote.Node.from_url") as from_url:
+                    with self.assertRaises(system.ExitException) as cm:
+                        remote.LocalRemoteExecutor(url)
+                from_url.assert_not_called()
+                self.assertNotIn(token, str(cm.exception))
+
+    def test_refused_for_scheme_port_mismatch_with_real_client(self):
+        cases = [
+            ("https://node.example.com:8443/?token=fake-for-tests-lre004", "https://node.example.com:8443", "https on port 8443"),
+            ("http://node.example.com:443/?token=fake-for-tests-lre005", "http://node.example.com:443", "http on port 443"),
+        ]
+        for url, allowlist, expected_text in cases:
+            with self.subTest(url=url):
+                with mock.patch.dict(os.environ, {"AIDM_ALLOWED_CLUSTER_HOSTS": allowlist}, clear=True), \
+                        mock.patch("pyodm.api.requests.get") as mock_get:
+                    with self.assertRaises(system.ExitException) as cm:
+                        remote.LocalRemoteExecutor(url)
+                mock_get.assert_not_called()
+                self.assertIn(expected_text, str(cm.exception))
+                self.assertNotIn("fake-for-tests", str(cm.exception))
 
 
 if __name__ == "__main__":
