@@ -169,7 +169,11 @@ def build_pointcloud(input_pointcloud, output_path, max_concurrency, rerun=False
         log.WARNING("Cannot build 3D tiles point cloud: %s" % str(e))
 
 
-def build_3dtiles(args, tree, reconstruction, rerun=False):
+def build_3dtiles(args, tree, reconstruction, rerun=False, split=False):
+    """
+    Make the tiles of the textured model and of the point cloud
+    :param split True for a split job, which has no model of the whole area
+    """
     tiles_output_path = tree.ogc_tiles
     model_output_path = os.path.join(tiles_output_path, "model")
     pointcloud_output_path = os.path.join(tiles_output_path, "pointcloud")
@@ -183,7 +187,10 @@ def build_3dtiles(args, tree, reconstruction, rerun=False):
     # Model 
 
     model_tileset_path = os.path.join(model_output_path, "tileset.json")
-    if not os.path.isfile(model_tileset_path) or rerun:
+    if split:
+        log.WARNING("--3d-tiles makes no tiles of the 3D model in a split job, only those of the point cloud. "
+                    "The 3D models of the submodels are not joined. For a tiled 3D model, process the images without a split")
+    elif not os.path.isfile(model_tileset_path) or rerun:
         reference_lla = os.path.join(tree.opensfm, "reference_lla.json")
         model_bounds_file = os.path.join(tree.odm_georeferencing, 'odm_georeferenced_model.bounds.gpkg')
 

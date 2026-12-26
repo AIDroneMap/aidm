@@ -32,6 +32,20 @@ class TestImageFiles(unittest.TestCase):
         self.assertEqual(image_files.scan(self.images), expected)
         self.assertEqual(image_files.scan(os.path.join(self.project, "missing")), {})
 
+    def test_frames_list_holds_plain_file_names(self):
+        for name in ["video.mp4", "video_0_0.jpg", "other.jpg"]:
+            self.write(name)
+        self.write("frames.json", '["other.jpg", "gone.jpg"]')
+        self.assertEqual(image_files.video_frames(self.images), ["other.jpg", "gone.jpg"])
+        self.write("frames.json", "[]")
+        self.assertEqual(image_files.video_frames(self.images), [])
+
+        for content in ['["other.jpg", "folder/other.jpg"]', '["../other.jpg"]', '["/other.jpg"]', '["other.jpg", 1]',
+                        '[["other.jpg"]]', '[null]', '[""]', '{"other.jpg": 1}', '"other.jpg"', 'null']:
+            with self.subTest(content=content):
+                self.write("frames.json", content)
+                self.assertEqual(image_files.video_frames(self.images), ["video_0_0.jpg"])
+
     def test_log_names_a_few_files(self):
         changes = image_files.Changes(added=["%d.jpg" % i for i in range(9, 0, -1)], replaced=["b.jpg", "a.jpg"])
         self.assertEqual(str(changes), "9 added (1.jpg, 2.jpg, 3.jpg and 6 more), 2 replaced (a.jpg, b.jpg)")
