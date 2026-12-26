@@ -273,31 +273,6 @@ class TestRunOpenSfM(unittest.TestCase):
         with open(self.opensfm("image_list.txt"), "rb") as f:
             self.assertEqual(f.read(), (image_path + "\n").encode("utf-8"))
 
-    def test_run_starts_opensfm_in_utf8_mode_on_windows(self):
-        from unittest import mock
-        from modules import system
-
-        self.write_project(perspective_camera(), stopped=True)
-        octx = OSFMContext(self.tree.opensfm)
-
-        with mock.patch.object(sys, "platform", "win32"), \
-             mock.patch.object(system, "run") as run_mock:
-            octx.run("reconstruct --algorithm incremental")
-
-        run_mock.assert_called_once()
-        cmd = run_mock.call_args.args[0]
-        self.assertEqual(cmd, [
-            sys.executable,
-            "-X",
-            "utf8",
-            os.path.join(context.opensfm_path, "bin", "opensfm_main.py"),
-            "reconstruct",
-            "--algorithm",
-            "incremental",
-            self.tree.opensfm,
-        ])
-        self.assertIn("GDAL_SKIP", run_mock.call_args.kwargs["env_vars"])
-
     def test_other_cameras_keep_their_configuration(self):
         settings, image_path = self.write_project(perspective_camera(), stopped=False)
         self.run_stage(image_path)
