@@ -27,8 +27,20 @@ def _is_vsi_path(path):
     return path.lower().startswith("/vsi")
 
 
+def _saved_photo_dirs(project_path):
+    """Return the project folder and any local submodel folders inside it."""
+    dirs = [project_path]
+    submodels_dir = os.path.join(project_path, "submodels")
+    if os.path.isdir(submodels_dir) and not os.path.islink(submodels_dir):
+        for name in sorted(os.listdir(submodels_dir)):
+            path = os.path.join(submodels_dir, name)
+            if name.startswith("submodel_") and os.path.isdir(path) and not os.path.islink(path):
+                dirs.append(path)
+    return dirs
+
+
 def _has_invalid_saved_photo(project_path):
-    """Return True if images.json or opensfm/image_list.txt names a photo the engine leaves out."""
+    """Return True if a saved photo list names a photo the engine leaves out."""
     invalid = False
 
     def check(base_dir, entry):
@@ -44,26 +56,27 @@ def _has_invalid_saved_photo(project_path):
             log.WARNING("%s will not be used: it is not a file" % os.path.basename(entry))
             invalid = True
 
-    db_path = os.path.join(project_path, "images.json")
-    if os.path.isfile(db_path):
-        images_dir = os.path.join(project_path, "images")
-        try:
-            with open(db_path, "r") as f:
-                entries = json.load(f)
-            if isinstance(entries, list):
-                for entry in entries:
-                    if isinstance(entry, dict) and isinstance(entry.get("filename"), str):
-                        check(images_dir, entry["filename"])
-        except (OSError, ValueError):
-            pass
+    for target in _saved_photo_dirs(project_path):
+        db_path = os.path.join(target, "images.json")
+        if os.path.isfile(db_path):
+            images_dir = os.path.join(target, "images")
+            try:
+                with open(db_path, "r") as f:
+                    entries = json.load(f)
+                if isinstance(entries, list):
+                    for entry in entries:
+                        if isinstance(entry, dict) and isinstance(entry.get("filename"), str):
+                            check(images_dir, entry["filename"])
+            except (OSError, ValueError):
+                pass
 
-    opensfm_dir = os.path.join(project_path, "opensfm")
-    list_path = os.path.join(opensfm_dir, "image_list.txt")
-    if os.path.isfile(list_path):
-        with open(list_path, "r") as f:
-            for line in f.read().splitlines():
-                if line:
-                    check(opensfm_dir, line)
+        opensfm_dir = os.path.join(target, "opensfm")
+        list_path = os.path.join(opensfm_dir, "image_list.txt")
+        if os.path.isfile(list_path):
+            with open(list_path, "r") as f:
+                for line in f.read().splitlines():
+                    if line:
+                        check(opensfm_dir, line)
 
     return invalid
 
@@ -150,7 +163,13 @@ class ODMApp:
     def execute(self):
         try:
             if self.journal is not None and _has_invalid_saved_photo(self.project_path):
-                self.journal.invalidate(OSFMContext(os.path.join(self.project_path, "opensfm")).split_input())
+                split_input = self.journal.split_input or OSFMContext(os.path.join(self.project_path, "opensfm")).split_input()
+                if split_input is not None:
+                    raise system.ExitException(
+                        "A saved photo list in this submodel names a photo that will not be used. "
+                        "Run the parent job again to rebuild the submodels."
+                    )
+                self.journal.invalidate(None)
             self.discard_stale()
             self.first_stage.run()
             log.logger.log_json_success()

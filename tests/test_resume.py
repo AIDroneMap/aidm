@@ -706,6 +706,103 @@ class TestResume(EngineTest):
         self.assertNotIn("reconstruct", engine.work)
         self.assertIn("good.tif.features", os.listdir(os.path.join(project, "opensfm", "features")))
 
+    def test_non_tiff_in_submodel_saved_list(self):
+        from PIL import Image
+        import piexif
+
+        def add_geotagged_tiff(project, name="good.tif"):
+            gps = {
+                piexif.GPSIFD.GPSLatitudeRef: "N",
+                piexif.GPSIFD.GPSLatitude: ((45, 1), (0, 1), (400, 100)),
+                piexif.GPSIFD.GPSLongitudeRef: "E",
+                piexif.GPSIFD.GPSLongitude: ((9, 1), (0, 1), (400, 100)),
+                piexif.GPSIFD.GPSAltitudeRef: 0,
+                piexif.GPSIFD.GPSAltitude: (100, 1),
+            }
+            exif = piexif.dump({
+                "0th": {piexif.ImageIFD.Make: "Test", piexif.ImageIFD.Model: "Camera"},
+                "Exif": {piexif.ExifIFD.DateTimeOriginal: "2026:01:01 10:00:04",
+                         piexif.ExifIFD.FocalLength: (10, 1),
+                         piexif.ExifIFD.FocalLengthIn35mmFilm: 24},
+                "GPS": gps})
+            Image.new("RGB", (64, 48), (10, 20, 30)).save(os.path.join(project, "images", name), format="TIFF", exif=exif)
+
+        def plant_submodel_bad_tiff(submodel, name="fake.tif", in_database=False):
+            path = os.path.join(submodel, "images", name)
+            Image.new("RGB", (64, 48), (10, 20, 30)).save(path, format="PNG")
+            list_path = os.path.join(submodel, "opensfm", "image_list.txt")
+            with open(list_path, "a") as f:
+                f.write("\n" + os.path.join("..", "images", name) + "\n")
+            recon_path = os.path.join(submodel, "opensfm", "reconstruction.json")
+            recon = json.loads(self.read(recon_path))
+            shot = next(iter(recon[0]["shots"].values()))
+            recon[0]["shots"][name] = dict(shot)
+            with open(recon_path, "w") as f:
+                json.dump(recon, f)
+            if in_database:
+                db_path = os.path.join(submodel, "images.json")
+                entries = json.loads(self.read(db_path))
+                entries.append(dict(entries[0], filename=name))
+                with open(db_path, "w") as f:
+                    json.dump(entries, f)
+
+        # Local split submodel started directly with a PNG named as a TIFF in its saved list and reconstruction
+        project = self.project()
+        self.start(self.Engine(project), "--split", "3")
+        submodel = os.path.join(project, "submodels", "submodel_0000")
+        plant_submodel_bad_tiff(submodel, in_database=True)
+        os.remove(os.path.join(submodel, "opensfm", "undistorted", "nominal_done.txt"))
+        engine = self.Engine(submodel)
+        self.assertNotEqual(engine.start(), 0)
+        self.assertEqual(engine.work, [])
+        self.assertIn("fake.tif will not be used: its name ends in .tif, but the file is not a TIFF", engine.log)
+        self.assertIn("Run the parent job again to rebuild the submodels", engine.log)
+        self.assertNotIn("fake.tif.tif", os.listdir(os.path.join(submodel, "opensfm", "undistorted", "images")))
+
+        # Submodel on another machine with a PNG named as a TIFF in its saved list
+        for marker in ("features/empty", "split_merge_stop_at_reconstruction.txt"):
+            with self.subTest(marker=marker):
+                remote_submodel = self.submodel_on_another_machine()
+                if marker == "split_merge_stop_at_reconstruction.txt":
+                    os.remove(os.path.join(remote_submodel, "opensfm", "features", "empty"))
+                    open(os.path.join(remote_submodel, "opensfm", marker), "w").close()
+                bad_path = os.path.join(remote_submodel, "images", "fake.tif")
+                Image.new("RGB", (64, 48), (10, 20, 30)).save(bad_path, format="PNG")
+                with open(os.path.join(remote_submodel, "opensfm", "image_list.txt"), "w") as f:
+                    f.write("../images/img_0.jpg\n../images/fake.tif\n")
+                engine = self.Engine(remote_submodel)
+                self.assertNotEqual(engine.start("--skip-report"), 0)
+                self.assertEqual(engine.work, [])
+                self.assertIn("fake.tif will not be used: its name ends in .tif, but the file is not a TIFF", engine.log)
+                self.assertIn("Run the parent job again to rebuild the submodels", engine.log)
+
+        # Split parent restarted when a submodel has a PNG named as a TIFF in its saved list and reconstruction
+        project = self.project()
+        self.start(self.Engine(project), "--split", "3")
+        submodel = os.path.join(project, "submodels", "submodel_0000")
+        plant_submodel_bad_tiff(submodel, in_database=True)
+        ortho_path = os.path.join(project, "odm_orthophoto", "odm_orthophoto.tif")
+        with open(ortho_path, "w") as f:
+            f.write("stale")
+        engine = self.Engine(project)
+        self.start(engine, "--split", "3")
+        self.assertIn("detect_features", engine.work)
+        self.assertIn("merge", engine.work)
+        self.assertNotIn("stale", self.read(ortho_path))
+        self.assertNotIn("fake.tif", self.read(os.path.join(submodel, "opensfm", "image_list.txt")))
+        self.assertNotIn("fake.tif", self.read(os.path.join(submodel, "opensfm", "reconstruction.json")))
+        self.assertNotIn("fake.tif.tif", os.listdir(os.path.join(submodel, "opensfm", "undistorted", "images")))
+        self.assertIn("fake.tif will not be used: its name ends in .tif, but the file is not a TIFF", engine.log)
+
+        # Split project whose TIFF photo is a real TIFF restarts without recomputing
+        project = self.project()
+        add_geotagged_tiff(project)
+        engine = self.Engine(project)
+        self.start(engine, "--split", "3")
+        self.assertIn("good.tif", self.read(os.path.join(project, "submodels", "submodel_0000", "opensfm", "image_list.txt")))
+        self.start(engine, "--split", "3")
+        self.assertEqual(engine.work, [])
+
     def test_failed_split_continues_with_the_finished_submodels(self):
         options = ["--split", "3"]
         reference = self.project()
