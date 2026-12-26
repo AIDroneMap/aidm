@@ -1,6 +1,7 @@
 import os
 import shutil
 import json
+import tempfile
 import codem
 import dataclasses
 import pdal
@@ -24,23 +25,20 @@ def get_raster_crs(file):
     with rasterio.open(file, 'r', driver='GTiff') as f:
         return str(f.crs)
 
-def without_overview_file(file):
+def without_overview_file(file, target_dir):
     """
-    A GeoTIFF can name another file that holds its overviews. The alignment
-    needs only the raster itself, so it gets a copy that names none.
-    :return path of the copy, or file if it names no other file
+    A GeoTIFF can name another file that holds its overviews, and GDAL reads
+    sidecar files that sit beside the raster. Copy only the raster into
+    target_dir and clear any OVERVIEW_FILE tag on the copy.
+    :return path of the copy inside target_dir
     """
-    with rasterio.open(file, 'r', driver='GTiff') as f:
-        if not any(k.upper() == 'OVERVIEW_FILE' for k in f.tags(ns='OVERVIEWS')):
-            return file
-
-    out_file = io.related_file_path(file, postfix="_no_overviews_tmp")
+    out_file = os.path.join(target_dir, "align.tif")
     shutil.copyfile(file, out_file)
-    # GDAL keeps what does not fit in a TIFF tag in this file
-    if os.path.isfile(file + '.aux.xml'):
-        shutil.copyfile(file + '.aux.xml', out_file + '.aux.xml')
-    with rasterio.open(out_file, 'r+', driver='GTiff') as f:
-        f.update_tags(ns='OVERVIEWS', OVERVIEW_FILE='')
+    with rasterio.open(out_file, 'r', driver='GTiff') as f:
+        has_overview_file = any(k.upper() == 'OVERVIEW_FILE' for k in f.tags(ns='OVERVIEWS'))
+    if has_overview_file:
+        with rasterio.open(out_file, 'r+', driver='GTiff') as f:
+            f.update_tags(ns='OVERVIEWS', OVERVIEW_FILE='')
     return out_file
 
 def reproject_point_cloud(file, out_srs):
@@ -75,7 +73,18 @@ def compute_alignment_matrix(input_laz, align_file, stats_dir):
     repr_func = None
 
     if ext.lower() in [".tif"]:
-        align_crs = get_raster_crs(align_file)
+        with rasterio.open(align_file, 'r', driver='GTiff') as f:
+            align_crs_obj = f.crs
+            align_transform = f.transform
+            align_gcps = f.gcps
+            align_rpcs = f.rpcs
+            align_area_or_point = f.tags().get('AREA_OR_POINT')
+        if align_crs_obj is None or (align_transform.is_identity and not align_gcps[0] and align_rpcs is None):
+            raise ValueError(
+                "Alignment raster %s has no position of its own or in a .tfw or .aux.xml file beside it."
+                % align_file
+            )
+        align_crs = str(align_crs_obj)
         repr_func = reproject_raster
     elif ext.lower() in [".las", ".laz"]:
         align_crs = get_point_cloud_crs(align_file)
@@ -85,20 +94,50 @@ def compute_alignment_matrix(input_laz, align_file, stats_dir):
         return
     
     to_delete = []
+    temp_dir = None
 
     try:
-        log.INFO("Align CRS: %s" % align_crs)
         if repr_func == reproject_raster:
-            raster = without_overview_file(align_file)
-            if raster != align_file:
-                align_file = raster
-                to_delete += [raster, raster + '.aux.xml']
+            source_align_file = align_file
+            temp_dir = tempfile.mkdtemp(prefix="aidm-align-", dir=stats_dir)
+            align_file = without_overview_file(source_align_file, temp_dir)
+            # Match the original's effective position by writing whatever differs onto the copy
+            with rasterio.open(align_file, 'r', driver='GTiff') as f:
+                copy_crs = f.crs
+                copy_transform = f.transform
+                copy_gcps = f.gcps
+                copy_rpcs = f.rpcs
+                copy_area_or_point = f.tags().get('AREA_OR_POINT')
+            orig_aop = "Point" if align_area_or_point == "Point" else "Area"
+            copy_aop = "Point" if copy_area_or_point == "Point" else "Area"
+            need_crs = copy_crs != align_crs_obj
+            need_aop = copy_aop != orig_aop
+            need_transform = (copy_transform != align_transform) or need_aop
+            need_gcps = align_transform.is_identity and bool(align_gcps[0]) and copy_gcps != align_gcps
+            need_rpcs = align_transform.is_identity and align_rpcs is not None and (
+                copy_rpcs is None or copy_rpcs.to_dict() != align_rpcs.to_dict()
+            )
+            if need_crs or need_transform or need_gcps or need_rpcs:
+                with rasterio.open(align_file, 'r+', driver='GTiff') as f:
+                    if need_crs:
+                        f.crs = align_crs_obj
+                    if need_aop:
+                        f.update_tags(AREA_OR_POINT=orig_aop)
+                    if need_transform:
+                        f.transform = align_transform
+                    if need_gcps:
+                        f.gcps = align_gcps
+                    if need_rpcs:
+                        f.rpcs = align_rpcs
+            align_crs = str(align_crs_obj)
 
+        log.INFO("Align CRS: %s" % align_crs)
         if input_crs != align_crs:
             # Reprojection needed
             log.INFO("Reprojecting %s to %s" % (align_file, input_crs))
             align_file = repr_func(align_file, input_crs)
-            to_delete.append(align_file)
+            if temp_dir is None:
+                to_delete.append(align_file)
 
         conf = dataclasses.asdict(codem.CodemRunConfig(align_file, input_laz, OUTPUT_DIR=stats_dir))
         fnd_obj, aoi_obj = codem.preprocess(conf)
@@ -138,6 +177,8 @@ def compute_alignment_matrix(input_laz, align_file, stats_dir):
         for f in to_delete:
             if os.path.isfile(f):
                 os.unlink(f)
+        if temp_dir is not None:
+            shutil.rmtree(temp_dir, ignore_errors=True)
 
 def transform_point_cloud(input_laz, a_matrix, output_laz):
     pipe = [
