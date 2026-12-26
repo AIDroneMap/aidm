@@ -1879,8 +1879,10 @@ def opensfm_utf8_failures(parent, osfm_context_cls):
 
     PACKAGE_CHECK runs this in the package's Python with a project folder
     under a plain ASCII path so it tests the photo name in image_list.txt,
-    not a non-ASCII project path. Uses only stdlib and Pillow, which the
-    package holds. The accented name stays escaped as ASCII source."""
+    not a non-ASCII project path. Uses parent when its path is ASCII, and
+    otherwise tries another writable ASCII folder. Uses only stdlib and
+    Pillow, which the package holds. The accented name stays escaped as
+    ASCII source."""
     import json
     import os
     import tempfile
@@ -1889,9 +1891,51 @@ def opensfm_utf8_failures(parent, osfm_context_cls):
     photo_name = "caf\u00e9.jpg"
     width, height = 64, 48
     expected_exif = photo_name + ".exif"
-    with tempfile.TemporaryDirectory(prefix="aidm-opensfm-utf8-", dir=parent) as probe_dir:
-        if not probe_dir.isascii():
-            return ["OpenSfM UTF-8 probe folder %s is not ASCII" % ascii(probe_dir)]
+
+    candidates = [parent]
+    if os.name == "nt":
+        drive = os.environ.get("SystemDrive") or os.path.splitdrive(os.environ.get("SystemRoot", ""))[0]
+        if drive:
+            candidates.append(drive.rstrip("\\/") + os.sep)
+        for name in ("PUBLIC", "ProgramData"):
+            value = os.environ.get(name)
+            if value:
+                candidates.append(value)
+    else:
+        candidates.append("/tmp")
+
+    probe_temp = None
+    seen = set()
+    tried = []
+    for base in candidates:
+        if not base:
+            continue
+        full = os.path.abspath(base)
+        key = os.path.normcase(full)
+        if key in seen:
+            continue
+        seen.add(key)
+        if not full.isascii():
+            tried.append("%s (not ASCII)" % ascii(full))
+            continue
+        try:
+            candidate = tempfile.TemporaryDirectory(prefix="aidm-opensfm-utf8-", dir=full)
+        except OSError as e:
+            tried.append("%s (%s)" % (ascii(full), e))
+            continue
+        if not candidate.name.isascii():
+            candidate.cleanup()
+            tried.append("%s (not ASCII)" % ascii(candidate.name))
+            continue
+        probe_temp = candidate
+        break
+
+    if probe_temp is None:
+        return ["cannot create an ASCII temporary folder for the OpenSfM UTF-8 probe (tried %s); "
+                "set TEMP and TMP to a writable folder with an ASCII path and run configure.py package again"
+                % ", ".join(tried)]
+
+    with probe_temp as probe_dir:
         images_dir = os.path.join(probe_dir, "images")
         os.makedirs(images_dir)
         photo_path = os.path.join(images_dir, photo_name)

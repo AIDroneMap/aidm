@@ -523,6 +523,62 @@ class TestOpensfmUtf8Failures(unittest.TestCase):
         self.assertEqual(len(failures), 1)
         self.assertIn("RuntimeError: boom", failures[0])
 
+    def test_ascii_parent_is_kept(self):
+        if not os.path.abspath(self.tmp.name).isascii():
+            self.skipTest("temporary directory path is not ASCII")
+        seen = []
+
+        def writer(project):
+            seen.append(project)
+            exif_dir = os.path.join(project, "exif")
+            os.makedirs(exif_dir)
+            with open(os.path.join(exif_dir, "caf\u00e9.jpg.exif"), "w", encoding="utf-8") as f:
+                json.dump({"width": 64, "height": 48}, f)
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            failures = configure.opensfm_utf8_failures(self.tmp.name, self.make_context(writer))
+        self.assertEqual(failures, [])
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(Path(seen[0]).parent.resolve(), Path(self.tmp.name).resolve())
+        self.assertFalse(os.path.exists(seen[0]))
+
+    def test_non_ascii_parent_uses_ascii_fallback_and_cleans_up(self):
+        accent_parent = Path(self.tmp.name, "caf\u00e9")
+        accent_parent.mkdir()
+        seen = []
+
+        def writer(project):
+            seen.append(project)
+            self.assertTrue(os.path.abspath(project).isascii(), project)
+            exif_dir = os.path.join(project, "exif")
+            os.makedirs(exif_dir)
+            with open(os.path.join(exif_dir, "caf\u00e9.jpg.exif"), "w", encoding="utf-8") as f:
+                json.dump({"width": 64, "height": 48}, f)
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            failures = configure.opensfm_utf8_failures(str(accent_parent), self.make_context(writer))
+        self.assertEqual(failures, [])
+        self.assertEqual(len(seen), 1)
+        self.assertFalse(Path(seen[0]).resolve().is_relative_to(accent_parent.resolve()))
+        self.assertFalse(os.path.exists(seen[0]))
+
+    def test_no_usable_ascii_folder_reports_failure(self):
+        accent_parent = Path(self.tmp.name, "caf\u00e9")
+        accent_parent.mkdir()
+        called = []
+
+        def writer(project):
+            called.append(project)
+
+        with mock.patch.object(tempfile, "TemporaryDirectory", side_effect=PermissionError("denied")):
+            failures = configure.opensfm_utf8_failures(str(accent_parent), self.make_context(writer))
+        self.assertEqual(called, [])
+        self.assertEqual(len(failures), 1)
+        self.assertIn("ASCII temporary folder", failures[0])
+        self.assertIn("TEMP", failures[0])
+        self.assertIn("TMP", failures[0])
+        self.assertIn("denied", failures[0])
+
     def test_the_check_script_carries_it_as_ascii(self):
         self.assertIn(configure.inspect.getsource(configure.opensfm_utf8_failures), configure.PACKAGE_CHECK)
         self.assertIn("opensfm_utf8_failures(os.path.dirname(sys.argv[1]), OSFMContext)", configure.PACKAGE_CHECK)
