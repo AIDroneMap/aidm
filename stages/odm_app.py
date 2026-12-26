@@ -1,6 +1,7 @@
-import os, traceback, sys
+import os, re, traceback, sys
 
 from modules import context
+from modules import osfm
 from modules import types
 from modules import io
 from modules import system
@@ -22,13 +23,282 @@ from stages.odm_report import ODMReport
 from stages.odm_postprocess import ODMPostProcess
 
 
+ORTHOPHOTO_OUTPUT_FILES = (
+    "odm_orthophoto.tif",
+    "odm_orthophoto.original.tif",
+    "odm_orthophoto.png",
+    "odm_orthophoto.pgw",
+    "odm_orthophoto.wld",
+    "odm_orthophoto.png.aux.xml",
+    "odm_orthophoto.kmz",
+    "odm_orthophoto_extent.dxf",
+    "odm_orthophoto.tfw",
+    "cutline.gpkg",
+    "odm_orthophoto_cut.tif",
+    "odm_orthophoto_feathered.tif",
+    "odm_orthophoto_corners.txt",
+    "odm_orthophoto_log.txt",
+    "gdal_translate_log.txt",
+)
+
+
+ASCII_INT_RE = re.compile(r"^(?:0|[1-9][0-9]*)\Z")
+TILE_FILE_RE = re.compile(r"^(?:0|[1-9][0-9]*)\.png\Z")
+
+OPENMVS_OUTPUT_FILES = (
+    "scene.mvs",
+    "Densify.ini",
+    "subscene-config.ini",
+    "scene_dense.mvs",
+    "scene_dense.ply",
+    "scene_dense_dense_filtered.mvs",
+    "scene_dense_dense_filtered.ply",
+)
+
+OPENMVS_SUBSCENE_RE = re.compile(
+    r"^scene_[0-9]{4}(?:\.mvs|_dense\.mvs|_dense\.ply|_dense_dense_filtered\.ply)\Z"
+)
+
+OPENMVS_DEPTHMAP_RE = re.compile(
+    r"^depth[0-9]{4,}\.(?:(?:geo\.|filtered\.)?dmap|filtered\.cmap)\Z"
+)
+
+ENTWINE_DATA_RE = re.compile(r"^[0-9]+-[0-9]+-[0-9]+-[0-9]+\.laz\Z")
+ENTWINE_HIERARCHY_RE = re.compile(r"^[0-9]+-[0-9]+-[0-9]+-[0-9]+\.json\Z")
+ENTWINE_SOURCE_FILES = ("manifest.json", "odm_georeferenced_model.json")
+
+TEXTURING_OUTPUT_FILES = (
+    "odm_textured_model_geo.obj",
+    "odm_textured_model_geo.mtl",
+    "odm_textured_model_geo.conf",
+    "odm_textured_model_geo.glb",
+    "odm_textured_model_geo_labeling.vec",
+    "odm_textured_model_geo_data_costs.spt",
+    "odm_textured_model_geo_unaligned.obj",
+    "odm_textured_model.mtl",
+)
+
+TEXTURING_MAP_RE = re.compile(
+    r"^odm_textured_model_geo_material[0-9]{4,}_map_Kd\.(?:png|tif)\Z"
+)
+
+
+def _dir_has_matching_file(path, predicate):
+    if not os.path.isdir(path):
+        return False
+    try:
+        with os.scandir(path) as entries:
+            return any(entry.is_file() and predicate(entry.name) for entry in entries)
+    except OSError:
+        return False
+
+
+def _has_openmvs_outputs(path):
+    """True if path holds OpenMVS files written by ODMOpenMVSStage."""
+    if _dir_has_matching_file(path, lambda name: name in OPENMVS_OUTPUT_FILES or OPENMVS_SUBSCENE_RE.match(name)):
+        return True
+    return _dir_has_matching_file(os.path.join(path, "depthmaps"), OPENMVS_DEPTHMAP_RE.match)
+
+
+def _has_entwine_outputs(path):
+    """True if path holds EPT artifacts written by entwine."""
+    return (
+        _dir_has_matching_file(path, lambda name: name in ("ept.json", "ept-build.json"))
+        or _dir_has_matching_file(os.path.join(path, "ept-data"), ENTWINE_DATA_RE.match)
+        or _dir_has_matching_file(os.path.join(path, "ept-hierarchy"), ENTWINE_HIERARCHY_RE.match)
+        or _dir_has_matching_file(os.path.join(path, "ept-sources"), lambda name: name in ENTWINE_SOURCE_FILES)
+    )
+
+
+def _has_codem_outputs(path):
+    """True if path holds alignment stats written by compute_alignment_matrix."""
+    return os.path.isfile(os.path.join(path, "registration.json"))
+
+
+def _has_3d_tiles_outputs(path):
+    """True if path holds 3D Tiles artifacts written by build_3dtiles."""
+    return (
+        os.path.isfile(os.path.join(path, "model", "tileset.json"))
+        or os.path.isfile(os.path.join(path, "pointcloud", "tileset.json"))
+        or _has_entwine_outputs(os.path.join(path, "pointcloud", "entwine"))
+    )
+
+
+def _has_tile_outputs(path):
+    """True if path holds a <z>/<x>/<y>.png tile written by StaticTiler."""
+    if not os.path.isdir(path):
+        return False
+    for root, dirs, files in os.walk(path):
+        rel = os.path.relpath(root, path)
+        if rel == ".":
+            dirs[:] = [d for d in dirs if ASCII_INT_RE.match(d)]
+            continue
+        parts = rel.split(os.sep)
+        if len(parts) == 1:
+            dirs[:] = [d for d in dirs if ASCII_INT_RE.match(d)]
+        elif len(parts) == 2:
+            dirs[:] = []
+            if any(TILE_FILE_RE.match(name) for name in files):
+                return True
+    return False
+
+
+def _has_texturing_outputs(path):
+    """True if path holds texturing files written by ODMMvsTexStage, alignment, or glTF export."""
+    if not os.path.isdir(path):
+        return False
+    for root, dirs, files in os.walk(path):
+        if root != path:
+            dirs[:] = []
+        if any(name in TEXTURING_OUTPUT_FILES or TEXTURING_MAP_RE.match(name) for name in files):
+            return True
+    return False
+
+
+def _rel_path(project_path, path, is_dir=False):
+    rel = os.path.relpath(path, project_path).replace(os.sep, "/")
+    return rel + "/" if is_dir else rel
+
+
+def find_earlier_run_outputs(args, outputs):
+    """
+    Return project-relative paths of engine outputs that exist on disk but are
+    not made by the options of this run. Folders are reported once with a
+    trailing slash.
+    """
+    tree = outputs.get('tree')
+    if tree is None:
+        return []
+
+    project_path = args.project_path
+    reconstruction = outputs.get('reconstruction')
+    is_large = bool(outputs.get('large'))
+    submodel_run = osfm.is_submodel(tree.opensfm)
+    is_georef = reconstruction is not None and reconstruction.is_georeferenced()
+    has_gcp = reconstruction is not None and reconstruction.has_gcp()
+    has_bounds = (
+        args.crop > 0
+        or bool(args.boundary)
+        or 'boundary' in outputs
+        or (is_georef and bool(args.auto_boundary))
+    )
+    # DEM and orthophoto cropping require --crop or --boundary, not --auto-boundary alone
+    keep_original = (args.crop > 0 or bool(args.boundary)) and not args.optimize_disk_space
+
+    makes_pc = (not is_large) or args.merge in ('all', 'pointcloud')
+    makes_dem_stage = (not is_large) or args.merge in ('all', 'dem')
+    makes_ortho = (not args.skip_orthophoto) and ((not is_large) or args.merge in ('all', 'orthophoto'))
+    makes_dsm = makes_dem_stage and (args.dsm or (not is_large and args.dtm and args.dem_euclidean_map))
+    makes_dtm = makes_dem_stage and args.dtm
+    makes_3d = (not is_large) and (not args.skip_3dmodel)
+    makes_25d = (not is_large) and (not args.use_3dmesh)
+    makes_report = (not is_large) and (not args.skip_report)
+
+    found = []
+
+    def check_file(expected, path):
+        if not expected and os.path.isfile(path):
+            found.append(_rel_path(project_path, path))
+
+    def check_dir(expected, path, has_outputs):
+        if not expected and has_outputs(path):
+            found.append(_rel_path(project_path, path, is_dir=True))
+
+    # OpenMVS intermediate outputs when --fast-orthophoto skips dense reconstruction
+    check_dir(is_large or not args.fast_orthophoto, tree.openmvs, _has_openmvs_outputs)
+
+    # Meshing
+    check_file(makes_3d, tree.odm_mesh)
+    check_file(makes_25d, tree.odm_25dmesh)
+
+    # Texturing and glTF binary
+    textured_3d_obj = os.path.join(tree.odm_texturing, tree.odm_textured_model_obj)
+    textured_3d_glb = os.path.join(tree.odm_texturing, tree.odm_textured_model_glb)
+    textured_25d_glb = os.path.join(tree.odm_25dtexturing, tree.odm_textured_model_glb)
+
+    if not makes_3d:
+        check_dir(False, tree.odm_texturing, _has_texturing_outputs)
+    else:
+        check_file(args.gltf, textured_3d_glb)
+
+    if not makes_25d:
+        check_dir(False, tree.odm_25dtexturing, _has_texturing_outputs)
+    else:
+        makes_25d_glb = args.gltf and (not makes_3d or not os.path.isfile(textured_3d_obj))
+        check_file(makes_25d_glb, textured_25d_glb)
+
+    # Georeferencing and point clouds
+    check_file(has_gcp, tree.odm_georeferencing_gcp_utm)
+    for ext in ("gpkg", "gml", "geojson", "zip"):
+        check_file(not is_large and has_gcp, tree.path("odm_georeferencing", "ground_control_points.%s" % ext))
+
+    check_file(makes_pc, tree.odm_georeferencing_model_laz)
+    check_file(makes_pc and args.pc_classify, tree.path("odm_georeferencing", "pc_classify_done.txt"))
+    check_file(makes_pc and args.pc_csv, tree.odm_georeferencing_xyz_file)
+    check_file(makes_pc and args.pc_las, tree.odm_georeferencing_model_las)
+    check_dir(makes_pc and args.pc_ept, tree.entwine_pointcloud, _has_entwine_outputs)
+    check_file(makes_pc and args.pc_copc, io.related_file_path(tree.odm_georeferencing_model_laz, postfix=".copc"))
+
+    check_file(is_large or (is_georef and has_bounds), tree.path("odm_georeferencing", "odm_georeferenced_model.bounds.gpkg"))
+    check_file(not is_large and is_georef and has_bounds, tree.path("odm_georeferencing", "odm_georeferenced_model.bounds.geojson"))
+
+    makes_align = (not is_large) and (tree.odm_align_file is not None)
+    check_file(makes_align, tree.odm_georeferencing_alignment_matrix)
+    check_dir(makes_align, tree.path("opensfm", "stats", "codem"), _has_codem_outputs)
+
+    # DEMs and DEM tiles
+    check_file(makes_dsm, tree.path("odm_dem", "dsm.tif"))
+    check_file(not is_large and makes_dsm and args.dem_euclidean_map, tree.path("odm_dem", "dsm.euclideand.tif"))
+    check_file(makes_dsm and keep_original, tree.path("odm_dem", "dsm.original.tif"))
+    check_file(makes_dtm, tree.path("odm_dem", "dtm.tif"))
+    check_file(not is_large and makes_dtm and args.dem_euclidean_map, tree.path("odm_dem", "dtm.euclideand.tif"))
+    check_file(makes_dtm and keep_original, tree.path("odm_dem", "dtm.original.tif"))
+    check_dir(makes_dsm and args.tiles, tree.path("dsm_tiles"), _has_tile_outputs)
+    check_dir(makes_dtm and args.tiles, tree.path("dtm_tiles"), _has_tile_outputs)
+
+    # Orthophoto and orthophoto tiles
+    if not makes_ortho:
+        has_ortho = any(os.path.isfile(os.path.join(tree.odm_orthophoto, name)) for name in ORTHOPHOTO_OUTPUT_FILES)
+        if has_ortho:
+            found.append(_rel_path(project_path, tree.odm_orthophoto, is_dir=True))
+    else:
+        makes_png = is_georef and args.orthophoto_png
+        for name in ("odm_orthophoto.png", "odm_orthophoto.pgw", "odm_orthophoto.wld", "odm_orthophoto.png.aux.xml"):
+            check_file(makes_png, os.path.join(tree.odm_orthophoto, name))
+        check_file(is_georef and args.orthophoto_kmz, os.path.join(tree.odm_orthophoto, "odm_orthophoto.kmz"))
+        check_file(not is_large and is_georef and args.orthophoto_cutline, os.path.join(tree.odm_orthophoto, "cutline.gpkg"))
+        makes_cutline_rasters = not is_large and is_georef and args.orthophoto_cutline and submodel_run
+        check_file(makes_cutline_rasters, os.path.join(tree.odm_orthophoto, "odm_orthophoto_cut.tif"))
+        check_file(makes_cutline_rasters, os.path.join(tree.odm_orthophoto, "odm_orthophoto_feathered.tif"))
+        check_file(is_georef and keep_original, os.path.join(tree.odm_orthophoto, "odm_orthophoto.original.tif"))
+    check_dir(makes_ortho and is_georef and args.tiles, tree.orthophoto_tiles, _has_tile_outputs)
+
+    # Report
+    check_file(makes_report, os.path.join(tree.odm_report, "report.pdf"))
+    check_file(makes_report, os.path.join(tree.odm_report, "stats.json"))
+    check_file(makes_report and args.dsm, tree.path("odm_dem", "dsm.preview.tif.aux.xml"))
+    check_file(makes_report and args.dtm, tree.path("odm_dem", "dtm.preview.tif.aux.xml"))
+    check_file(makes_report and args.dsm, tree.path("opensfm", "stats", "dsm.png"))
+    check_file(makes_report and args.dsm, tree.path("opensfm", "stats", "dsm.png.aux.xml"))
+    check_file(makes_report and args.dtm, tree.path("opensfm", "stats", "dtm.png"))
+    check_file(makes_report and args.dtm, tree.path("opensfm", "stats", "dtm.png.aux.xml"))
+
+    # 3D Tiles
+    check_dir(bool(getattr(args, '3d_tiles', False)), tree.ogc_tiles, _has_3d_tiles_outputs)
+
+    return found
+
+
 class ODMApp:
-    def __init__(self, args, journal=None, options_changed=False):
+    def __init__(self, args, journal=None, options_changed=False, had_previous_run=False):
         """
         Initializes the application and defines the application pipeline stages
         :param journal RunJournal that has been started for this run
         :param options_changed True if the options are not those of the last run
+        :param had_previous_run True if the project folder had a previous run
         """
+        self.args = args
+        self.had_previous_run = had_previous_run
         json_log_paths = [os.path.join(args.project_path, "log.json")]
 
         if args.copy_to:
@@ -121,11 +391,19 @@ class ODMApp:
                 stage.discard()
         self.journal.discarded()
 
+    def warn_earlier_run_outputs(self, outputs):
+        """Log files and folders left from an earlier run that these options do not make."""
+        for path in find_earlier_run_outputs(self.args, outputs):
+            log.WARNING("%s is left from an earlier run and was not made with these options." % path)
+
     def execute(self):
         try:
             self.take_over_finished_submodel()
             self.discard_stale()
-            self.first_stage.run()
+            outputs = {}
+            self.first_stage.run(outputs)
+            if self.had_previous_run:
+                self.warn_earlier_run_outputs(outputs)
             log.logger.log_json_success()
             return 0
         except system.SubprocessException as e:
