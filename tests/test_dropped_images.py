@@ -194,7 +194,7 @@ class TestDroppedImages(unittest.TestCase):
         from stages.odm_app import _has_invalid_saved_photo
 
         db_path = os.path.join(self.project, "images.json")
-        for payload in (b"\xff\xfe", b"{", b"{}", b'"text"', b"123", b"null"):
+        for payload in (b"\xff\xfe", b"", b"\n  \t\r\n", b"{", b"{}", b'"text"', b"123", b"null"):
             with self.subTest(payload=payload):
                 with open(db_path, "wb") as f:
                     f.write(payload)
@@ -206,6 +206,21 @@ class TestDroppedImages(unittest.TestCase):
                     load_images_database(db_path, self.images_dir)
                 self.assertIn("Cannot read saved photo list", str(ctx.exception))
                 self.assertIn("images.json", str(ctx.exception))
+
+        opensfm_dir = os.path.join(self.project, "opensfm")
+        os.makedirs(opensfm_dir, exist_ok=True)
+        list_path = os.path.join(opensfm_dir, "image_list.txt")
+        for payload in (b"", b"\n  \t\r\n"):
+            with self.subTest(list_payload=payload):
+                with open(db_path, "w", encoding="utf-8") as f:
+                    f.write("[]")
+                with open(list_path, "wb") as f:
+                    f.write(payload)
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    self.assertFalse(_has_invalid_saved_photo(self.project))
+                self.assertIn("Cannot read saved photo list", buf.getvalue())
+                self.assertIn("image_list.txt", buf.getvalue())
 
         for payload in (b"[123]", b"[null]"):
             with self.subTest(payload=payload):

@@ -4,6 +4,7 @@ so that only the steps from the undistortion on do any work.
 """
 import glob
 import os
+import sys
 import tempfile
 import unittest
 
@@ -11,7 +12,7 @@ import cv2
 import numpy as np
 import yaml
 
-from modules import config, types
+from modules import config, context, types
 from modules.journal import RunJournal
 from modules.osfm import OSFMContext
 from modules.photo import ODM_Photo
@@ -186,37 +187,56 @@ class TestRunOpenSfM(unittest.TestCase):
 
         _, image_path = self.write_project(perspective_camera(), stopped=True)
         list_path = self.opensfm("image_list.txt")
-        with open(list_path, "wb") as f:
-            f.write(b"\xff\xfe")
+        features_keep = self.opensfm("features", "keep.txt")
+        matches_keep = self.opensfm("matches", "keep.txt")
+        open(features_keep, "w", encoding="utf-8").close()
+        open(matches_keep, "w", encoding="utf-8").close()
+        shutil.rmtree(self.opensfm("exif"))
 
         octx = OSFMContext(self.tree.opensfm)
-        with self.assertRaises(system.ExitException) as ctx:
-            octx.convert_and_undistort(IMAGE_WIDTH)
-        self.assertIn("Cannot read saved photo list", str(ctx.exception))
-        self.assertIn("image_list.txt", str(ctx.exception))
+        for payload in (b"\xff\xfe", b"", b"\n  \t\r\n"):
+            with self.subTest(payload=payload):
+                with open(list_path, "wb") as f:
+                    f.write(payload)
 
-        shutil.rmtree(self.opensfm("exif"))
-        with self.assertRaises(system.ExitException) as ctx:
-            octx.photos_to_metadata([ODM_Photo(image_path)], False, 0, 10)
-        self.assertIn("Cannot read saved photo list", str(ctx.exception))
-        self.assertIn("image_list.txt", str(ctx.exception))
+                with self.assertRaises(system.ExitException) as ctx:
+                    octx.convert_and_undistort(IMAGE_WIDTH)
+                self.assertIn("Cannot read saved photo list", str(ctx.exception))
+                self.assertIn("image_list.txt", str(ctx.exception))
 
-        with self.assertRaises(system.ExitException) as ctx:
-            octx.take_own_features(octx)
-        self.assertIn("Cannot read saved photo list", str(ctx.exception))
-        self.assertIn("image_list.txt", str(ctx.exception))
+                if os.path.isdir(self.opensfm("exif")):
+                    shutil.rmtree(self.opensfm("exif"))
+                with self.assertRaises(system.ExitException) as ctx:
+                    octx.photos_to_metadata([ODM_Photo(image_path)], False, 0, 10)
+                self.assertIn("Cannot read saved photo list", str(ctx.exception))
+                self.assertIn("image_list.txt", str(ctx.exception))
 
-        with mock.patch("modules.osfm.system.run", side_effect=system.SubprocessException("failed", 1)):
-            with self.assertRaises(system.ExitException) as ctx:
-                octx.run("detect_features")
-        self.assertIn("Cannot read saved photo list", str(ctx.exception))
-        self.assertIn("image_list.txt", str(ctx.exception))
+                with self.assertRaises(system.ExitException) as ctx:
+                    octx.take_own_features(octx)
+                self.assertIn("Cannot read saved photo list", str(ctx.exception))
+                self.assertIn("image_list.txt", str(ctx.exception))
+                self.assertTrue(os.path.isfile(features_keep))
+                self.assertTrue(os.path.isfile(matches_keep))
+
+                if sys.platform != "win32":
+                    fake_opensfm = os.path.join(self.tree.root_path, "fake_opensfm")
+                    os.makedirs(os.path.join(fake_opensfm, "bin"), exist_ok=True)
+                    marker = os.path.join(self.tree.root_path, "opensfm_ran")
+                    fake_bin = os.path.join(fake_opensfm, "bin", "opensfm")
+                    with open(fake_bin, "w", encoding="utf-8") as f:
+                        f.write("#!%s\nopen(%r, 'w').close()\n" % (sys.executable, marker))
+                    os.chmod(fake_bin, 0o755)
+                    with mock.patch.object(context, "opensfm_path", fake_opensfm):
+                        with self.assertRaises(system.ExitException) as ctx:
+                            octx.run("detect_features")
+                    self.assertIn("Cannot read saved photo list", str(ctx.exception))
+                    self.assertIn("image_list.txt", str(ctx.exception))
+                    self.assertFalse(os.path.exists(marker))
 
         with open(list_path, "w", encoding="utf-8") as f:
             f.write(image_path + "\n")
-        with mock.patch("modules.osfm.system.run", side_effect=system.SubprocessException("failed", 1)):
-            with self.assertRaises(system.SubprocessException):
-                octx.run("detect_features")
+        with self.assertRaises(system.SubprocessException):
+            octx.run("unknown_command")
 
     def test_other_cameras_keep_their_configuration(self):
         settings, image_path = self.write_project(perspective_camera(), stopped=False)

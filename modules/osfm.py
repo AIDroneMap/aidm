@@ -134,35 +134,31 @@ class OSFMContext:
             remove(self.path(entry))
 
     def _check_image_list(self):
-        """Raise ExitException when an existing image_list.txt cannot be read as UTF-8."""
+        """Raise ExitException when an existing image_list.txt cannot be read as UTF-8 or is empty."""
         list_path = self.path("image_list.txt")
         if not os.path.isfile(list_path):
             return
         try:
             with open(list_path, "r", encoding="utf-8") as f:
-                f.read()
+                lines = f.read().splitlines()
         except (OSError, ValueError) as e:
             raise system.ExitException("Cannot read saved photo list %s: %s" % (list_path, str(e)))
+        if not any(line.strip() for line in lines):
+            raise system.ExitException("Cannot read saved photo list %s: list is empty" % list_path)
 
     def _open_dataset(self):
-        try:
-            return DataSet(self.opensfm_project_path)
-        except (OSError, ValueError):
-            self._check_image_list()
-            raise
+        self._check_image_list()
+        return DataSet(self.opensfm_project_path)
 
     def run(self, command):
+        self._check_image_list()
         osfm_bin = os.path.join(context.opensfm_path, 'bin', 'opensfm')
         # OpenSfM lets GDAL find the format of a photo that Pillow cannot read
         with rasterio.Env() as env:
             other_drivers = sorted(set(env.drivers()) - PHOTO_DRIVERS)
-        try:
-            system.run('"%s" %s "%s"' %
-                        (osfm_bin, command, self.opensfm_project_path),
-                       env_vars={"GDAL_SKIP": ",".join(other_drivers)})
-        except system.SubprocessException:
-            self._check_image_list()
-            raise
+        system.run('"%s" %s "%s"' %
+                    (osfm_bin, command, self.opensfm_project_path),
+                   env_vars={"GDAL_SKIP": ",".join(other_drivers)})
 
     def is_reconstruction_done(self):
         tracks_file = os.path.join(self.opensfm_project_path, 'tracks.csv')
@@ -632,6 +628,8 @@ class OSFMContext:
                 images = tuple(os.path.basename(line.strip()) for line in f if line.strip())
         except (OSError, ValueError) as e:
             raise system.ExitException("Cannot read saved photo list %s: %s" % (list_path, str(e)))
+        if not images:
+            raise system.ExitException("Cannot read saved photo list %s: list is empty" % list_path)
         for folder in ["features", "matches"]:
             remove(self.path(folder))
             os.mkdir(self.path(folder))

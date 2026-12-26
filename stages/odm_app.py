@@ -85,9 +85,12 @@ def _has_invalid_saved_photo(project_path):
             except (OSError, ValueError) as e:
                 log.WARNING("Cannot read saved photo list %s: %s" % (list_path, str(e)))
             else:
-                for line in lines:
-                    if line:
-                        check(opensfm_dir, line)
+                if not any(line.strip() for line in lines):
+                    log.WARNING("Cannot read saved photo list %s: list is empty" % list_path)
+                else:
+                    for line in lines:
+                        if line:
+                            check(opensfm_dir, line)
 
     return invalid
 

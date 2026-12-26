@@ -1040,16 +1040,24 @@ class TestResume(EngineTest):
                 self.assertIn("detect_features", engine.work)
                 self.assertIn("img_0.jpg", self.read(list_path))
 
-        # Standalone project: unreadable opensfm/image_list.txt when a stage reads it
+        # Standalone project: unreadable or empty opensfm/image_list.txt when a stage reads it
         project = self.project()
         engine = self.Engine(project, fail_at="undistort")
         self.assertNotEqual(engine.start(), 0)
         list_path = os.path.join(project, "opensfm", "image_list.txt")
-        write_invalid_bytes(list_path)
         engine.fail_at = None
-        self.assertNotEqual(engine.start(), 0)
-        self.assertNotIn("undistort", engine.work)
-        assert_read_error(engine.log, "image_list.txt")
+        for payload in (b"\xff\xfe", b"", b"\n  \t\r\n"):
+            with self.subTest(case="standalone_list_used", payload=payload):
+                with open(list_path, "wb") as f:
+                    f.write(payload)
+                self.assertNotEqual(engine.start(), 0)
+                self.assertNotIn("undistort", engine.work)
+                assert_read_error(engine.log, "image_list.txt")
+        self.start(engine, "--rerun", "opensfm")
+        self.assertIn("Cannot read saved photo list", engine.log)
+        self.assertIn("image_list.txt", engine.log)
+        self.assertIn("detect_features", engine.work)
+        self.assertIn("img_0.jpg", self.read(list_path))
 
         # Submodel started directly: unreadable images.json (used stops, replaced succeeds)
         project = self.project()
