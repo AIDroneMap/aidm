@@ -11,7 +11,9 @@ from unittest import mock
 import numpy as np
 import rasterio
 from PIL import Image
+from rasterio.control import GroundControlPoint
 from rasterio.errors import RasterioIOError
+from rasterio.rpc import RPC
 from rasterio.transform import from_origin
 
 from modules import context # first: it puts pdal on the import path
@@ -393,10 +395,134 @@ class TestRasters(unittest.TestCase):
         bare = write_geo("bare.tif", crs=None, transform=None)
         fake_codem = self._fake_codem({})
         with mock.patch.object(align, "codem", fake_codem):
-            with self.assertRaisesRegex(ValueError, "no position"):
+            with self.assertRaisesRegex(ValueError, "no usable position"):
                 align.compute_alignment_matrix(laz, bare, stats)
         fake_codem.preprocess.assert_not_called()
         self.assertEqual([n for n in os.listdir(stats) if n.startswith("aidm-align-")], [])
+
+        # GCPs inside the file and in .aux.xml survive onto the isolated copy and go through gdalwarp
+        gcps = [
+            GroundControlPoint(row=0, col=0, x=500000.0, y=5000000.0, z=0.0, id="1"),
+            GroundControlPoint(row=0, col=8, x=500008.0, y=5000000.0, z=0.0, id="2"),
+            GroundControlPoint(row=8, col=0, x=500000.0, y=4999992.0, z=0.0, id="3"),
+            GroundControlPoint(row=8, col=8, x=500008.0, y=4999992.0, z=0.0, id="4"),
+        ]
+        gcp_inside = os.path.join(self.root, "gcp_inside.tif")
+        with rasterio.open(gcp_inside, "w", driver="GTiff", width=8, height=8, count=1, dtype="float32",
+                           gcps=gcps, crs="EPSG:32632") as dst:
+            dst.write(pixels)
+
+        gcp_aux = write_geo("gcp_aux.tif", crs=None, transform=None)
+        gcp_items = "".join(
+            f'<GCP Id="{g.id}" Pixel="{g.col}" Line="{g.row}" X="{g.x}" Y="{g.y}" Z="{g.z}"/>'
+            for g in gcps
+        )
+        with open(gcp_aux + ".aux.xml", "w", encoding="utf-8") as f:
+            f.write(f'<PAMDataset><GCPList Projection="EPSG:32632">{gcp_items}</GCPList></PAMDataset>')
+
+        for gcp_raster in (gcp_inside, gcp_aux):
+            with self.subTest(gcp_raster=os.path.basename(gcp_raster)):
+                captured = {}
+                real_run = system.run
+
+                def spy_run(cmd, *args, **kwargs):
+                    src_path = cmd[3]
+                    captured["src_entries"] = sorted(os.listdir(os.path.dirname(src_path)))
+                    with rasterio.open(src_path, "r", driver="GTiff") as src:
+                        captured["src_gcps"] = len(src.gcps[0])
+                        captured["src_gcp_crs"] = src.gcps[1].to_epsg() if src.gcps[1] else None
+                    return real_run(cmd, *args, **kwargs)
+
+                with mock.patch.object(align, "codem", self._fake_codem(captured)), \
+                        mock.patch.object(system, "run", side_effect=spy_run):
+                    matrix = align.compute_alignment_matrix(laz, gcp_raster, stats)
+                np.testing.assert_array_equal(matrix, np.eye(4))
+                self.assertEqual(captured["src_entries"], ["align.tif"])
+                self.assertEqual(captured["src_gcps"], 4)
+                self.assertEqual(captured["src_gcp_crs"], 32632)
+                self.assertEqual(captured["crs"], 32632)
+                self.assertFalse(captured["transform"].is_identity)
+                self.assertEqual(os.path.basename(captured["file"]), "align_reprojected_tmp.tif")
+                self.assertFalse(os.path.exists(captured["dir"]))
+
+        # RPCs inside the file and in .aux.xml survive onto the isolated copy when reprojecting
+        rpc_obj = RPC(
+            height_off=100.0, height_scale=50.0,
+            lat_off=45.15, lat_scale=0.001,
+            long_off=9.0, long_scale=0.001,
+            line_off=4.0, line_scale=4.0,
+            samp_off=4.0, samp_scale=4.0,
+            line_num_coeff=[0.0, 0.0, -1.0] + [0.0] * 17,
+            line_den_coeff=[1.0] + [0.0] * 19,
+            samp_num_coeff=[0.0, 1.0] + [0.0] * 18,
+            samp_den_coeff=[1.0] + [0.0] * 19,
+        )
+        rpc_inside = write_geo("rpc_inside.tif", crs=None, transform=None)
+        with rasterio.open(rpc_inside, "r+", driver="GTiff") as dst:
+            dst.rpcs = rpc_obj
+
+        rpc_aux = write_geo("rpc_aux.tif", crs=None, transform=None)
+        def fmt_coeffs(vals):
+            return " ".join(str(v) for v in vals)
+        with open(rpc_aux + ".aux.xml", "w", encoding="utf-8") as f:
+            f.write(
+                '<PAMDataset><Metadata domain="RPC">'
+                f'<MDI key="HEIGHT_OFF">{rpc_obj.height_off}</MDI><MDI key="HEIGHT_SCALE">{rpc_obj.height_scale}</MDI>'
+                f'<MDI key="LAT_OFF">{rpc_obj.lat_off}</MDI><MDI key="LAT_SCALE">{rpc_obj.lat_scale}</MDI>'
+                f'<MDI key="LONG_OFF">{rpc_obj.long_off}</MDI><MDI key="LONG_SCALE">{rpc_obj.long_scale}</MDI>'
+                f'<MDI key="LINE_OFF">{rpc_obj.line_off}</MDI><MDI key="LINE_SCALE">{rpc_obj.line_scale}</MDI>'
+                f'<MDI key="SAMP_OFF">{rpc_obj.samp_off}</MDI><MDI key="SAMP_SCALE">{rpc_obj.samp_scale}</MDI>'
+                f'<MDI key="LINE_NUM_COEFF">{fmt_coeffs(rpc_obj.line_num_coeff)}</MDI>'
+                f'<MDI key="LINE_DEN_COEFF">{fmt_coeffs(rpc_obj.line_den_coeff)}</MDI>'
+                f'<MDI key="SAMP_NUM_COEFF">{fmt_coeffs(rpc_obj.samp_num_coeff)}</MDI>'
+                f'<MDI key="SAMP_DEN_COEFF">{fmt_coeffs(rpc_obj.samp_den_coeff)}</MDI>'
+                '</Metadata></PAMDataset>'
+            )
+
+        for rpc_raster in (rpc_inside, rpc_aux):
+            with self.subTest(rpc_raster=os.path.basename(rpc_raster)):
+                captured = {}
+                real_run = system.run
+
+                def spy_run(cmd, *args, **kwargs):
+                    src_path = cmd[3]
+                    captured["src_entries"] = sorted(os.listdir(os.path.dirname(src_path)))
+                    with rasterio.open(src_path, "r", driver="GTiff") as src:
+                        captured["src_rpcs"] = src.rpcs
+                    return real_run(cmd, *args, **kwargs)
+
+                with mock.patch.object(align, "codem", self._fake_codem(captured)), \
+                        mock.patch.object(system, "run", side_effect=spy_run):
+                    matrix = align.compute_alignment_matrix(laz, rpc_raster, stats)
+                np.testing.assert_array_equal(matrix, np.eye(4))
+                self.assertEqual(captured["src_entries"], ["align.tif"])
+                self.assertIsNotNone(captured["src_rpcs"])
+                self.assertEqual(captured["src_rpcs"].lat_off, rpc_obj.lat_off)
+                self.assertEqual(captured["src_rpcs"].long_off, rpc_obj.long_off)
+                self.assertEqual(captured["crs"], 32632)
+                self.assertFalse(captured["transform"].is_identity)
+                self.assertEqual(os.path.basename(captured["file"]), "align_reprojected_tmp.tif")
+                self.assertFalse(os.path.exists(captured["dir"]))
+
+        # RPCs with the same CRS as the point cloud have no transform to pass to CODEM
+        rpc_same = write_geo("rpc_same.tif", crs="EPSG:32632", transform=None)
+        with rasterio.open(rpc_same, "r+", driver="GTiff") as dst:
+            dst.rpcs = rpc_obj
+        fake_codem = self._fake_codem({})
+        with mock.patch.object(align, "codem", fake_codem):
+            with self.assertRaisesRegex(ValueError, "no usable position"):
+                align.compute_alignment_matrix(laz, rpc_same, stats)
+        fake_codem.preprocess.assert_not_called()
+
+        # Reprojected point cloud keeps per-file cleanup
+        laz_other = os.path.join(self.root, "align_32633.laz")
+        self._write_laz(laz_other, "EPSG:32633")
+        reproj_laz = os.path.join(self.root, "align_32633_reprojected_tmp.laz")
+        with mock.patch.object(align, "codem", self._fake_codem({})) as fake_pc_codem:
+            fake_pc_codem.preprocess.side_effect = RuntimeError("pc boom")
+            with self.assertRaisesRegex(RuntimeError, "pc boom"):
+                align.compute_alignment_matrix(laz, laz_other, stats)
+        self.assertFalse(os.path.exists(reproj_laz))
 
     @unittest.skipIf(sys.platform == "win32", "the stand-in program is a POSIX script")
     def test_opensfm_reads_only_photo_formats(self):

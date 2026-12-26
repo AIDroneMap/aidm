@@ -79,12 +79,18 @@ def compute_alignment_matrix(input_laz, align_file, stats_dir):
             align_gcps = f.gcps
             align_rpcs = f.rpcs
             align_area_or_point = f.tags().get('AREA_OR_POINT')
-        if align_crs_obj is None or (align_transform.is_identity and not align_gcps[0] and align_rpcs is None):
+        has_transform = not align_transform.is_identity
+        has_gcps = bool(align_gcps[0])
+        has_rpcs = align_rpcs is not None
+        align_crs = str(align_crs_obj)
+        # GCPs and RPCs (when reprojecting) work through gdalwarp even without an affine transform
+        if (align_crs_obj is None and not has_gcps and not has_rpcs) or (
+            not has_transform and not has_gcps and not (has_rpcs and align_crs != input_crs)
+        ):
             raise ValueError(
-                "Alignment raster %s has no position of its own or in a .tfw or .aux.xml file beside it."
+                "Alignment raster %s has no usable position of its own or in a .tfw or .aux.xml file beside it."
                 % align_file
             )
-        align_crs = str(align_crs_obj)
         repr_func = reproject_raster
     elif ext.lower() in [".las", ".laz"]:
         align_crs = get_point_cloud_crs(align_file)
@@ -110,11 +116,11 @@ def compute_alignment_matrix(input_laz, align_file, stats_dir):
                 copy_area_or_point = f.tags().get('AREA_OR_POINT')
             orig_aop = "Point" if align_area_or_point == "Point" else "Area"
             copy_aop = "Point" if copy_area_or_point == "Point" else "Area"
-            need_crs = copy_crs != align_crs_obj
+            need_crs = copy_crs != align_crs_obj and align_crs_obj is not None
             need_aop = copy_aop != orig_aop
             need_transform = (copy_transform != align_transform) or need_aop
-            need_gcps = align_transform.is_identity and bool(align_gcps[0]) and copy_gcps != align_gcps
-            need_rpcs = align_transform.is_identity and align_rpcs is not None and (
+            need_gcps = not has_transform and has_gcps and copy_gcps != align_gcps
+            need_rpcs = not has_transform and has_rpcs and (
                 copy_rpcs is None or copy_rpcs.to_dict() != align_rpcs.to_dict()
             )
             if need_crs or need_transform or need_gcps or need_rpcs:
