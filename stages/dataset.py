@@ -37,25 +37,32 @@ def load_images_database(database_file, images_dir=None):
 
     log.INFO("Loading images database: %s" % database_file)
 
-    with open(database_file, 'r') as f:
-        photos_json = json.load(f)
-        for photo_json in photos_json:
-            p = Empty()
-            for k in photo_json:
-                setattr(p, k, photo_json[k])
-            p.__class__ = types.ODM_Photo
-            if isinstance(getattr(p, 'band_name', None), str):
-                p.band_name = sanitize_band_name(p.band_name)
-            # Later stages read .tif/.tiff photos with GDAL, even when images.json already exists
-            if images_dir is not None and isinstance(getattr(p, 'filename', None), str):
-                photo_path = os.path.join(images_dir, p.filename)
-                if os.path.isfile(photo_path):
-                    try:
-                        get_image_size.check_tiff(photo_path)
-                    except get_image_size.NotATiffError as e:
-                        log.WARNING("%s will not be used: %s" % (os.path.basename(p.filename), str(e)))
-                        continue
-            result.append(p)
+    try:
+        with open(database_file, 'r', encoding='utf-8') as f:
+            photos_json = json.load(f)
+    except (OSError, ValueError) as e:
+        raise system.ExitException("Cannot read saved photo list %s: %s" % (database_file, str(e)))
+    if not isinstance(photos_json, list):
+        raise system.ExitException("Cannot read saved photo list %s: expected a list" % database_file)
+    for photo_json in photos_json:
+        if not isinstance(photo_json, dict):
+            raise system.ExitException("Cannot read saved photo list %s: expected an object entry" % database_file)
+        p = Empty()
+        for k in photo_json:
+            setattr(p, k, photo_json[k])
+        p.__class__ = types.ODM_Photo
+        if isinstance(getattr(p, 'band_name', None), str):
+            p.band_name = sanitize_band_name(p.band_name)
+        # Later stages read .tif/.tiff photos with GDAL, even when images.json already exists
+        if images_dir is not None and isinstance(getattr(p, 'filename', None), str):
+            photo_path = os.path.join(images_dir, p.filename)
+            if os.path.isfile(photo_path):
+                try:
+                    get_image_size.check_tiff(photo_path)
+                except get_image_size.NotATiffError as e:
+                    log.WARNING("%s will not be used: %s" % (os.path.basename(p.filename), str(e)))
+                    continue
+        result.append(p)
 
     return result
 

@@ -188,6 +188,66 @@ class TestDroppedImages(unittest.TestCase):
         self.assertEqual(len(matched), 1, warnings)
         self.assertIn(expected_reason, matched[0])
 
+    def test_load_images_database_rejects_unreadable_and_non_list_json(self):
+        from modules import system
+        from stages.dataset import load_images_database
+        from stages.odm_app import _has_invalid_saved_photo
+
+        db_path = os.path.join(self.project, "images.json")
+        for payload in (b"\xff\xfe", b"{", b"{}", b'"text"', b"123", b"null"):
+            with self.subTest(payload=payload):
+                with open(db_path, "wb") as f:
+                    f.write(payload)
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    self.assertFalse(_has_invalid_saved_photo(self.project))
+                self.assertIn("Cannot read saved photo list", buf.getvalue())
+                with self.assertRaises(system.ExitException) as ctx:
+                    load_images_database(db_path, self.images_dir)
+                self.assertIn("Cannot read saved photo list", str(ctx.exception))
+                self.assertIn("images.json", str(ctx.exception))
+
+        for payload in (b"[123]", b"[null]"):
+            with self.subTest(payload=payload):
+                with open(db_path, "wb") as f:
+                    f.write(payload)
+                with self.assertRaises(system.ExitException) as ctx:
+                    load_images_database(db_path, self.images_dir)
+                self.assertIn("Cannot read saved photo list", str(ctx.exception))
+                self.assertIn("images.json", str(ctx.exception))
+
+    def test_saved_photo_lists_are_read_as_utf8(self):
+        import builtins
+        from stages.dataset import load_images_database
+        from stages.odm_app import _has_invalid_saved_photo
+
+        db_path = os.path.join(self.project, "images.json")
+        opensfm_dir = os.path.join(self.project, "opensfm")
+        os.makedirs(opensfm_dir, exist_ok=True)
+        list_path = os.path.join(opensfm_dir, "image_list.txt")
+
+        # Raw UTF-8 sequence for U+0081 is invalid under cp1252.
+        with open(db_path, "wb") as f:
+            f.write(b'[{"filename": "p\xc2\x81.jpg"}]')
+        with open(list_path, "wb") as f:
+            f.write(b"../images/p\xc2\x81.jpg\n")
+
+        real_open = builtins.open
+
+        def cp1252_default_open(file, mode="r", *args, **kwargs):
+            if "b" not in mode and len(args) < 2 and "encoding" not in kwargs:
+                kwargs["encoding"] = "cp1252"
+            return real_open(file, mode, *args, **kwargs)
+
+        buf = io.StringIO()
+        with mock.patch("builtins.open", cp1252_default_open), contextlib.redirect_stdout(buf):
+            photos = load_images_database(db_path, self.images_dir)
+            invalid = _has_invalid_saved_photo(self.project)
+
+        self.assertFalse(invalid)
+        self.assertEqual([p.filename for p in photos], ["p\u0081.jpg"])
+        self.assertNotIn("Cannot read saved photo list", buf.getvalue())
+
     def test_good_images_do_not_open_rasterio(self):
         good_jpg = os.path.join(self.images_dir, "good.jpg")
         four_band_tif = os.path.join(self.images_dir, "four_bands.tif")

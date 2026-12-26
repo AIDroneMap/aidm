@@ -875,6 +875,22 @@ class TestResume(EngineTest):
                 self.assertNotIn("fake.tif.tif", os.listdir(os.path.join(project, "opensfm", "undistorted", "images")))
                 self.assertIn("fake.tif will not be used: its name ends in .tif, but the file is not a TIFF", engine.log)
 
+        # Project without split history that splits on this run still checks image_list.txt
+        project = self.project()
+        engine = self.Engine(project)
+        self.start(engine)
+        with open(os.path.join(project, "image_groups.txt"), "w") as f:
+            f.write("img_0.jpg 0\nimg_1.jpg 0\nimg_2.jpg 1\nimg_3.jpg 1\n")
+        plant_bad_tiff(project, "fake.tif", in_database=False, in_image_list=True)
+        with open(os.path.join(project, "opensfm", "image_list.txt"), "a") as f:
+            f.write("/vsimem/missing.tif\n")
+        self.start(engine, "--rerun", "opensfm")
+        self.assertIn("create_submodels", engine.work)
+        self.assertNotIn("fake.tif", self.read(os.path.join(project, "opensfm", "image_list.txt")))
+        self.assertNotIn("missing.tif", self.read(os.path.join(project, "opensfm", "image_list.txt")))
+        self.assertIn("fake.tif will not be used: its name ends in .tif, but the file is not a TIFF", engine.log)
+        self.assertIn("missing.tif will not be used: it is not a file", engine.log)
+
         # Existing OpenSfM state whose TIFF photo is a real TIFF is kept as it is
         project = self.project()
         add_tiff(project)
@@ -985,98 +1001,88 @@ class TestResume(EngineTest):
         self.assertEqual(engine.work, [])
 
     def test_unreadable_saved_photo_lists(self):
+        import re
+
         def write_invalid_bytes(path):
             with open(path, "wb") as f:
                 f.write(b"\xff\xfe")
 
-        # Standalone project: unreadable opensfm/image_list.txt
+        def assert_read_error(log_text, filename):
+            lines = [re.sub(r"\x1b\[[0-9;]*m", "", line) for line in log_text.splitlines()]
+            matched = [line for line in lines if line.startswith("[ERROR] Cannot read saved photo list ") and filename in line]
+            self.assertTrue(matched, log_text[-2000:])
+
+        # Standalone project: unreadable images.json (used stops, replaced succeeds)
         project = self.project()
         engine = self.Engine(project)
         self.start(engine)
-        list_path = os.path.join(project, "opensfm", "image_list.txt")
-        write_invalid_bytes(list_path)
-        for opts in ((), ("--rerun", "openmvs")):
-            with self.subTest(case="standalone_list_used", opts=opts):
-                self.assertNotEqual(engine.start(*opts), 0)
-                self.assertEqual(engine.work, [])
-                self.assertIn("Cannot read saved photo list", engine.log)
-                self.assertIn("image_list.txt", engine.log)
-        self.start(engine, "--rerun", "opensfm")
-        self.assertIn("detect_features", engine.work)
-        self.assertIn("img_0.jpg", self.read(list_path))
-
-        # Standalone project: unreadable images.json
         db_path = os.path.join(project, "images.json")
         write_invalid_bytes(db_path)
         self.assertNotEqual(engine.start("--rerun", "opensfm"), 0)
         self.assertEqual(engine.work, [])
-        self.assertIn("Cannot read saved photo list", engine.log)
-        self.assertIn("images.json", engine.log)
+        assert_read_error(engine.log, "images.json")
         self.start(engine, "--rerun", "dataset")
         self.assertTrue(json.loads(self.read(db_path)))
 
-        # Submodel started directly: unreadable opensfm/image_list.txt
+        # Standalone project: unreadable opensfm/image_list.txt (replaced succeeds, including empty submodels/)
+        for with_empty_submodels in (False, True):
+            with self.subTest(case="standalone_list_replaced", empty_submodels=with_empty_submodels):
+                project = self.project()
+                engine = self.Engine(project)
+                self.start(engine)
+                if with_empty_submodels:
+                    os.makedirs(os.path.join(project, "submodels"))
+                list_path = os.path.join(project, "opensfm", "image_list.txt")
+                write_invalid_bytes(list_path)
+                self.start(engine, "--rerun", "opensfm")
+                self.assertIn("Cannot read saved photo list", engine.log)
+                self.assertIn("image_list.txt", engine.log)
+                self.assertIn("detect_features", engine.work)
+                self.assertIn("img_0.jpg", self.read(list_path))
+
+        # Standalone project: unreadable opensfm/image_list.txt when a stage reads it
+        project = self.project()
+        engine = self.Engine(project, fail_at="undistort")
+        self.assertNotEqual(engine.start(), 0)
+        list_path = os.path.join(project, "opensfm", "image_list.txt")
+        write_invalid_bytes(list_path)
+        engine.fail_at = None
+        self.assertNotEqual(engine.start(), 0)
+        self.assertNotIn("undistort", engine.work)
+        assert_read_error(engine.log, "image_list.txt")
+
+        # Submodel started directly: unreadable images.json (used stops, replaced succeeds)
         project = self.project()
         self.start(self.Engine(project), "--split", "3")
+        submodel = os.path.join(project, "submodels", "submodel_0000")
+        sub_db_path = os.path.join(submodel, "images.json")
+        write_invalid_bytes(sub_db_path)
+        sub_engine = self.Engine(submodel)
+        self.assertNotEqual(sub_engine.start(), 0)
+        self.assertEqual(sub_engine.work, [])
+        assert_read_error(sub_engine.log, "images.json")
+        self.start(sub_engine, "--rerun", "dataset")
+        self.assertTrue(json.loads(self.read(sub_db_path)))
+
+        # Submodel started directly: unreadable opensfm/image_list.txt (replaced succeeds)
+        sub_list_path = os.path.join(submodel, "opensfm", "image_list.txt")
+        write_invalid_bytes(sub_list_path)
+        self.start(sub_engine, "--rerun", "opensfm")
+        self.assertIn("Cannot read saved photo list", sub_engine.log)
+        self.assertIn("image_list.txt", sub_engine.log)
+        self.assertIn("detect_features:submodel_0000", sub_engine.work)
+        self.assertIn("img_", self.read(sub_list_path))
+
+        # Submodel started directly: unreadable opensfm/image_list.txt when a stage reads it
+        project = self.project()
+        self.assertNotEqual(self.Engine(project, fail_at="undistort").start("--split", "3"), 0)
         submodel = os.path.join(project, "submodels", "submodel_0000")
         sub_list_path = os.path.join(submodel, "opensfm", "image_list.txt")
         write_invalid_bytes(sub_list_path)
         sub_engine = self.Engine(submodel)
         self.assertNotEqual(sub_engine.start(), 0)
-        self.assertEqual(sub_engine.work, [])
-        self.assertIn("Cannot read saved photo list", sub_engine.log)
-        self.assertIn("image_list.txt", sub_engine.log)
-        self.start(sub_engine, "--rerun", "opensfm")
-        self.assertIn("detect_features:submodel_0000", sub_engine.work)
-        self.assertIn("img_", self.read(sub_list_path))
-
-        # Split parent: unreadable submodel opensfm/image_list.txt
-        project = self.project()
-        parent_engine = self.Engine(project)
-        self.start(parent_engine, "--split", "3")
-        sub_list_path = os.path.join(project, "submodels", "submodel_0000", "opensfm", "image_list.txt")
-        write_invalid_bytes(sub_list_path)
-        for opts in (("--split", "3"), ("--split", "3", "--rerun", "opensfm")):
-            with self.subTest(case="split_submodel_list_used", opts=opts):
-                self.assertNotEqual(parent_engine.start(*opts), 0)
-                self.assertEqual(parent_engine.work, [])
-                self.assertIn("Cannot read saved photo list", parent_engine.log)
-                self.assertIn("submodel_0000", parent_engine.log)
-                self.assertIn("image_list.txt", parent_engine.log)
-        self.start(parent_engine, "--split", "3", "--rerun", "split")
-        self.assertIn("create_submodels", parent_engine.work)
-        self.assertIn("img_", self.read(sub_list_path))
-
-        # Split parent: unreadable parent opensfm/image_list.txt (merge skips opensfm)
-        parent_list_path = os.path.join(project, "opensfm", "image_list.txt")
-        write_invalid_bytes(parent_list_path)
-        self.assertNotEqual(parent_engine.start("--split", "3", "--rerun", "opensfm"), 0)
-        self.assertEqual(parent_engine.work, [])
-        self.assertIn("Cannot read saved photo list", parent_engine.log)
-        self.assertIn("image_list.txt", parent_engine.log)
-        self.start(parent_engine, "--split", "3", "--rerun", "split")
-        self.assertIn("create_submodels", parent_engine.work)
-        self.assertIn("img_0.jpg", self.read(parent_list_path))
-
-        # Finished project with --optimize-disk-space restarted with another option
-        project = self.project()
-        engine = self.Engine(project)
-        self.start(engine, "--optimize-disk-space")
-        list_path = os.path.join(project, "opensfm", "image_list.txt")
-        write_invalid_bytes(list_path)
-        self.assertNotEqual(engine.start("--optimize-disk-space", "--dem-resolution", "1"), 0)
-        self.assertEqual(engine.work, [])
-        self.assertIn("Cannot read saved photo list", engine.log)
-        self.assertIn("image_list.txt", engine.log)
-        self.start(engine, "--optimize-disk-space", "--mesh-size", "1000")
-        self.assertIn("detect_features", engine.work)
-        self.assertIn("img_0.jpg", self.read(list_path))
-        db_path = os.path.join(project, "images.json")
-        write_invalid_bytes(db_path)
-        self.assertNotEqual(engine.start("--optimize-disk-space", "--pc-filter", "1"), 0)
-        self.assertEqual(engine.work, [])
-        self.assertIn("Cannot read saved photo list", engine.log)
-        self.assertIn("images.json", engine.log)
+        self.assertNotIn("undistort", sub_engine.work)
+        assert_read_error(sub_engine.log, "image_list.txt")
 
     def test_failed_split_continues_with_the_finished_submodels(self):
         options = ["--split", "3"]

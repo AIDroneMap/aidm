@@ -133,14 +133,36 @@ class OSFMContext:
         for entry in entries - keep:
             remove(self.path(entry))
 
+    def _check_image_list(self):
+        """Raise ExitException when an existing image_list.txt cannot be read as UTF-8."""
+        list_path = self.path("image_list.txt")
+        if not os.path.isfile(list_path):
+            return
+        try:
+            with open(list_path, "r", encoding="utf-8") as f:
+                f.read()
+        except (OSError, ValueError) as e:
+            raise system.ExitException("Cannot read saved photo list %s: %s" % (list_path, str(e)))
+
+    def _open_dataset(self):
+        try:
+            return DataSet(self.opensfm_project_path)
+        except (OSError, ValueError):
+            self._check_image_list()
+            raise
+
     def run(self, command):
         osfm_bin = os.path.join(context.opensfm_path, 'bin', 'opensfm')
         # OpenSfM lets GDAL find the format of a photo that Pillow cannot read
         with rasterio.Env() as env:
             other_drivers = sorted(set(env.drivers()) - PHOTO_DRIVERS)
-        system.run('"%s" %s "%s"' %
-                    (osfm_bin, command, self.opensfm_project_path),
-                   env_vars={"GDAL_SKIP": ",".join(other_drivers)})
+        try:
+            system.run('"%s" %s "%s"' %
+                        (osfm_bin, command, self.opensfm_project_path),
+                       env_vars={"GDAL_SKIP": ",".join(other_drivers)})
+        except system.SubprocessException:
+            self._check_image_list()
+            raise
 
     def is_reconstruction_done(self):
         tracks_file = os.path.join(self.opensfm_project_path, 'tracks.csv')
@@ -195,7 +217,7 @@ class OSFMContext:
 
     def check_merge_partial_reconstructions(self):
         if self.reconstructed():
-            data = DataSet(self.opensfm_project_path)
+            data = self._open_dataset()
             reconstructions = data.load_reconstruction()
             tracks_manager = data.load_tracks_manager()
 
@@ -516,7 +538,7 @@ class OSFMContext:
         os.makedirs(metadata_dir, exist_ok=True)
         
         camera_models = {}
-        data = DataSet(self.opensfm_project_path)
+        data = self._open_dataset()
 
         borrowed_altitudes = borrow_altitudes(photos)
         if borrowed_altitudes:
@@ -604,8 +626,12 @@ class OSFMContext:
         submodels of a split on one machine share those of the job.
         :param job OSFMContext of the whole job
         """
-        with open(self.path("image_list.txt")) as f:
-            images = tuple(os.path.basename(line.strip()) for line in f if line.strip())
+        list_path = self.path("image_list.txt")
+        try:
+            with open(list_path, "r", encoding="utf-8") as f:
+                images = tuple(os.path.basename(line.strip()) for line in f if line.strip())
+        except (OSError, ValueError) as e:
+            raise system.ExitException("Cannot read saved photo list %s: %s" % (list_path, str(e)))
         for folder in ["features", "matches"]:
             remove(self.path(folder))
             os.mkdir(self.path(folder))
@@ -656,7 +682,7 @@ class OSFMContext:
             if panorama_view_width is not None:
                 self.update_config({'depthmap_resolution': panorama_view_width})
 
-            ds = DataSet(self.opensfm_project_path)
+            ds = self._open_dataset()
 
             if image_list is not None:
                 ds._set_image_list(image_list)
@@ -731,7 +757,7 @@ class OSFMContext:
         :param max_size largest side allowed for an undistorted image
         :return width, or None if no camera of the project is a panorama
         """
-        cameras = DataSet(self.opensfm_project_path).load_camera_models().values()
+        cameras = self._open_dataset().load_camera_models().values()
         widths = [c.width for c in cameras if pygeometry.Camera.is_panorama(c.projection_type)]
 
         if not widths:
@@ -768,7 +794,7 @@ class OSFMContext:
 
         osfm_report_path = self.path("stats", "report.pdf")
         if not os.path.exists(report_path) or rerun:
-            data = DataSet(self.opensfm_project_path)
+            data = self._open_dataset()
             pdf_report = report.Report(data, odm_stats)
             pdf_report.generate_report()
             pdf_report.save_report("report.pdf")
@@ -813,7 +839,7 @@ class OSFMContext:
         :param photos photos of the job when the model was fitted to their
             positions: the log warns when their heights tilt it
         """
-        data = DataSet(self.opensfm_project_path)
+        data = self._open_dataset()
         reference = data.load_reference()
         tracks_manager = data.load_tracks_manager()
         project = Transformer.from_crs(CRS.from_epsg(4979), CRS.from_proj4(proj4), always_xy=True).transform
@@ -865,7 +891,7 @@ class OSFMContext:
         if not stats:
             return []
         
-        ds = DataSet(self.opensfm_project_path)
+        ds = self._open_dataset()
         reference = ds.load_reference()
         t = location.transformer(CRS.from_epsg(4979),
                         CRS.from_proj4(proj4))

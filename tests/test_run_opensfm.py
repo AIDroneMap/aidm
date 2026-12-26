@@ -179,6 +179,45 @@ class TestRunOpenSfM(unittest.TestCase):
         self.assertIn("extra.tif will not be used: its name ends in .tif, but the file is not a TIFF", output)
         self.assertIn("missing.tif will not be used: it is not a file", output)
 
+    def test_unreadable_image_list_reports_file_name(self):
+        import shutil
+        from unittest import mock
+        from modules import system
+
+        _, image_path = self.write_project(perspective_camera(), stopped=True)
+        list_path = self.opensfm("image_list.txt")
+        with open(list_path, "wb") as f:
+            f.write(b"\xff\xfe")
+
+        octx = OSFMContext(self.tree.opensfm)
+        with self.assertRaises(system.ExitException) as ctx:
+            octx.convert_and_undistort(IMAGE_WIDTH)
+        self.assertIn("Cannot read saved photo list", str(ctx.exception))
+        self.assertIn("image_list.txt", str(ctx.exception))
+
+        shutil.rmtree(self.opensfm("exif"))
+        with self.assertRaises(system.ExitException) as ctx:
+            octx.photos_to_metadata([ODM_Photo(image_path)], False, 0, 10)
+        self.assertIn("Cannot read saved photo list", str(ctx.exception))
+        self.assertIn("image_list.txt", str(ctx.exception))
+
+        with self.assertRaises(system.ExitException) as ctx:
+            octx.take_own_features(octx)
+        self.assertIn("Cannot read saved photo list", str(ctx.exception))
+        self.assertIn("image_list.txt", str(ctx.exception))
+
+        with mock.patch("modules.osfm.system.run", side_effect=system.SubprocessException("failed", 1)):
+            with self.assertRaises(system.ExitException) as ctx:
+                octx.run("detect_features")
+        self.assertIn("Cannot read saved photo list", str(ctx.exception))
+        self.assertIn("image_list.txt", str(ctx.exception))
+
+        with open(list_path, "w", encoding="utf-8") as f:
+            f.write(image_path + "\n")
+        with mock.patch("modules.osfm.system.run", side_effect=system.SubprocessException("failed", 1)):
+            with self.assertRaises(system.SubprocessException):
+                octx.run("detect_features")
+
     def test_other_cameras_keep_their_configuration(self):
         settings, image_path = self.write_project(perspective_camera(), stopped=False)
         self.run_stage(image_path)
