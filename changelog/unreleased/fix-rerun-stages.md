@@ -1,1 +1,0 @@
-- Fixed `rerun_stages` in `modules/config.py` so changing `--merge`, `--smrf-scalar`, `--smrf-slope`, `--smrf-threshold`, `--smrf-window`, `--no-gpu` or `--report-units` on a finished project reruns from the stage that reads the option (verified by `tests/test_rerun_stages.py`).
