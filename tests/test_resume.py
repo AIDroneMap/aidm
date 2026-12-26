@@ -1027,7 +1027,7 @@ class TestResume(EngineTest):
         self.assertIn("Cannot read saved photo list", sub_engine.log)
         self.assertIn("image_list.txt", sub_engine.log)
         self.start(sub_engine, "--rerun", "opensfm")
-        self.assertIn("detect_features", sub_engine.work)
+        self.assertIn("detect_features:submodel_0000", sub_engine.work)
         self.assertIn("img_", self.read(sub_list_path))
 
         # Split parent: unreadable submodel opensfm/image_list.txt
@@ -1057,6 +1057,26 @@ class TestResume(EngineTest):
         self.start(parent_engine, "--split", "3", "--rerun", "split")
         self.assertIn("create_submodels", parent_engine.work)
         self.assertIn("img_0.jpg", self.read(parent_list_path))
+
+        # Finished project with --optimize-disk-space restarted with another option
+        project = self.project()
+        engine = self.Engine(project)
+        self.start(engine, "--optimize-disk-space")
+        list_path = os.path.join(project, "opensfm", "image_list.txt")
+        write_invalid_bytes(list_path)
+        self.assertNotEqual(engine.start("--optimize-disk-space", "--dem-resolution", "1"), 0)
+        self.assertEqual(engine.work, [])
+        self.assertIn("Cannot read saved photo list", engine.log)
+        self.assertIn("image_list.txt", engine.log)
+        self.start(engine, "--optimize-disk-space", "--mesh-size", "1000")
+        self.assertIn("detect_features", engine.work)
+        self.assertIn("img_0.jpg", self.read(list_path))
+        db_path = os.path.join(project, "images.json")
+        write_invalid_bytes(db_path)
+        self.assertNotEqual(engine.start("--optimize-disk-space", "--pc-filter", "1"), 0)
+        self.assertEqual(engine.work, [])
+        self.assertIn("Cannot read saved photo list", engine.log)
+        self.assertIn("images.json", engine.log)
 
     def test_failed_split_continues_with_the_finished_submodels(self):
         options = ["--split", "3"]

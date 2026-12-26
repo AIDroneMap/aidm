@@ -44,7 +44,27 @@ def _saved_photo_dirs(project_path, include_submodels=True):
     return dirs
 
 
-def _has_invalid_saved_photo(project_path, skip_project_db=False, skip_project_list=False, skip_submodels=False):
+def _submodel_replaces_db(submodel_path):
+    """Return True if a submodel's own journal will replace images.json on restart."""
+    journal_path = os.path.join(submodel_path, "unfinished_run.json")
+    if not os.path.isfile(journal_path):
+        return False
+    try:
+        with open(journal_path, "r", encoding="utf-8") as f:
+            state = json.load(f)
+    except (OSError, ValueError):
+        return True
+    if not isinstance(state, dict):
+        return True
+    return (
+        state.get("stage") == "dataset"
+        or "dataset" in (state.get("stale") or ())
+        or "dataset" in (state.get("rerun") or ())
+    )
+
+
+def _has_invalid_saved_photo(project_path, skip_project_db=False, skip_project_list=False,
+                             skip_submodels=False, skip_submodel_db=None):
     """Return True if a saved photo list that this run keeps names a photo the engine leaves out."""
     invalid = False
 
@@ -63,7 +83,8 @@ def _has_invalid_saved_photo(project_path, skip_project_db=False, skip_project_l
 
     for target in _saved_photo_dirs(project_path, include_submodels=not skip_submodels):
         is_project = target == project_path
-        if not (is_project and skip_project_db):
+        skip_db = skip_project_db if is_project else (skip_submodel_db is not None and skip_submodel_db(target))
+        if not skip_db:
             db_path = os.path.join(target, "images.json")
             if os.path.isfile(db_path):
                 images_dir = os.path.join(target, "images")
@@ -536,7 +557,17 @@ class ODMApp:
             or (will_rerun("opensfm") and not is_split_parent)
             or discard_replaces_list
         )
-        return skip_project_db, skip_project_list, skip_submodels
+
+        # A submodel killed mid-dataset leaves a partial images.json that its next run replaces.
+        def skip_submodel_db(path):
+            name = os.path.basename(path)
+            return (
+                "split" in self.journal.stale
+                and not self.journal.has_step("toolchain/" + name)
+                and _submodel_replaces_db(path)
+            )
+
+        return skip_project_db, skip_project_list, skip_submodels, skip_submodel_db
 
     def execute(self):
         try:
@@ -544,8 +575,8 @@ class ODMApp:
             # make_deleted_files_again() reads no saved photo list and deletes no file.
             self.make_deleted_files_again()
             if self.journal is not None:
-                skip_db, skip_list, skip_submodels = self._saved_photo_lists_to_skip()
-                if _has_invalid_saved_photo(self.project_path, skip_db, skip_list, skip_submodels):
+                skip_db, skip_list, skip_submodels, skip_submodel_db = self._saved_photo_lists_to_skip()
+                if _has_invalid_saved_photo(self.project_path, skip_db, skip_list, skip_submodels, skip_submodel_db):
                     split_input = self.journal.split_input or OSFMContext(os.path.join(self.project_path, "opensfm")).split_input()
                     if split_input is not None:
                         raise system.ExitException(
