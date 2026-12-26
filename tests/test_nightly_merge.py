@@ -34,9 +34,27 @@ FAKE_GH = textwrap.dedent("""\
         sys.exit(0)
     if args[:2] == ["issue", "list"]:
         out(world.get("issues", []))
+    if args[:2] == ["issue", "view"]:
+        if args[2] in world.get("issue_view_fails", []):
+            print("issue view failed", file=sys.stderr)
+            sys.exit(1)
+        out({"state": world.get("issue_states", {}).get(args[2], "OPEN")})
+    if args[:2] == ["issue", "close"]:
+        if args[2] in world.get("issue_close_fails", []):
+            print("issue close failed", file=sys.stderr)
+            sys.exit(1)
+        sys.exit(0)
     if args[:2] == ["pr", "list"]:
         out(world.get("prs", []))
     if args[:2] == ["pr", "view"]:
+        if args[args.index("--json") + 1] == "closingIssuesReferences":
+            if args[2] in world.get("post_merge_view_fails", []):
+                print("post-merge view failed", file=sys.stderr)
+                sys.exit(1)
+            post = world.get("post_merge_closing_issues", {})
+            if args[2] in post:
+                out({"closingIssuesReferences": post[args[2]]})
+            out({"closingIssuesReferences": world["pr"][args[2]].get("closingIssuesReferences", [])})
         out(world["pr"][args[2]])
     if args[:2] == ["run", "list"]:
         out(world.get("runs", {}).get(args[args.index("--commit") + 1], []))
@@ -57,13 +75,20 @@ FAKE_GH = textwrap.dedent("""\
     """)
 
 
-def snapshot(files, decision="APPROVED", rollup=None, head=HEAD):
-    return {
+def issue_ref(number, owner="AIDroneMap", name="aidm"):
+    return {"number": number, "repository": {"owner": {"login": owner}, "name": name}}
+
+
+def snapshot(files, decision="APPROVED", rollup=None, head=HEAD, closing_issues=None):
+    data = {
         "headRefOid": head,
         "reviewDecision": decision,
         "statusCheckRollup": rollup if rollup is not None else [{"name": "DCO", "conclusion": "SUCCESS"}],
         "files": [{"path": f} for f in files],
     }
+    if closing_issues is not None:
+        data["closingIssuesReferences"] = closing_issues
+    return data
 
 
 class TestRules(unittest.TestCase):
@@ -94,6 +119,30 @@ class TestRules(unittest.TestCase):
         reasons = nightly.not_ready(snapshot(["Dockerfile"], decision="REVIEW_REQUIRED",
                                              rollup=[{"name": "x", "conclusion": "FAILURE"}]), False)
         self.assertEqual(len(reasons), 3)
+
+    def test_linked_issues(self):
+        data = snapshot(["Dockerfile"], closing_issues=[
+            issue_ref(217),
+            issue_ref(216),
+            issue_ref(216),
+            issue_ref(99, owner="AIDroneMap", name="other"),
+            {"number": True},
+        ])
+        self.assertEqual(nightly.linked_issues(data, "aidronemap/aidm"), [216, 217])
+        self.assertEqual(nightly.linked_issues({}, "AIDroneMap/aidm"), [])
+
+    def test_nightly_merge_job_permissions(self):
+        workflow = os.path.join(ROOT, ".github", "workflows", "release.yml")
+        with open(workflow) as f:
+            lines = f.read().splitlines()
+        writers = []
+        current = None
+        for line in lines:
+            if line.startswith("  ") and not line.startswith("    ") and line.endswith(":"):
+                current = line.strip()[:-1]
+            elif line.strip() == "issues: write" and current:
+                writers.append(current)
+        self.assertEqual(writers, ["nightly-merge", "nightly-report"])
 
 
 class TestMergeReady(unittest.TestCase):
@@ -132,6 +181,9 @@ class TestMergeReady(unittest.TestCase):
     def merges(self, calls):
         return [c for c in calls if c[:2] == ["pr", "merge"]]
 
+    def closes(self, calls):
+        return [c for c in calls if c[:2] == ["issue", "close"]]
+
     def test_ready_pull_request_is_merged_at_its_snapshot_head(self):
         p, calls, output = self.run_script({
             "prs": [{"number": 5, "isDraft": False}],
@@ -148,7 +200,8 @@ class TestMergeReady(unittest.TestCase):
             "prs": [{"number": 5, "isDraft": False}],
             "pr": {"5": snapshot(["Dockerfile"])},
         })
-        views = [c for c in calls if c[:2] == ["pr", "view"]]
+        merge_index = calls.index(self.merges(calls)[0])
+        views = [c for c in calls[:merge_index] if c[:2] == ["pr", "view"]]
         self.assertEqual(len(views), 1)
         self.assertIn("headRefOid,reviewDecision,statusCheckRollup,files", views[0])
 
@@ -241,6 +294,90 @@ class TestMergeReady(unittest.TestCase):
             "pr": {"5": snapshot(files)},
         })
         self.assertEqual(self.merges(calls), [])
+
+    def test_merged_pull_request_closes_linked_issues(self):
+        p, calls, output = self.run_script({
+            "prs": [{"number": 5, "isDraft": False}],
+            "pr": {"5": snapshot(["Dockerfile"], closing_issues=[issue_ref(217), issue_ref(216)])},
+        })
+        self.assertEqual(p.returncode, 0, p.stderr)
+        closes = self.closes(calls)
+        self.assertEqual([c[2] for c in closes], ["216", "217"])
+        for call in closes:
+            self.assertIn("#5", call[call.index("--comment") + 1])
+        self.assertIn("merged=#5\n", output)
+
+    def test_already_closed_and_other_repo_issues_are_skipped(self):
+        p, calls, _ = self.run_script({
+            "prs": [{"number": 5, "isDraft": False}],
+            "pr": {"5": snapshot(["Dockerfile"], closing_issues=[
+                issue_ref(216),
+                issue_ref(217),
+                issue_ref(99, owner="AIDroneMap", name="other"),
+            ])},
+            "issue_states": {"216": "OPEN", "217": "CLOSED"},
+        })
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual([c[2] for c in self.closes(calls)], ["216"])
+        views = [c[2] for c in calls if c[:2] == ["issue", "view"]]
+        self.assertEqual(views, ["216", "217"])
+
+    def test_failed_merge_does_not_close_linked_issues(self):
+        p, calls, output = self.run_script({
+            "prs": [{"number": 5, "isDraft": False}, {"number": 6, "isDraft": False}],
+            "pr": {
+                "5": snapshot(["Dockerfile"], closing_issues=[issue_ref(216)]),
+                "6": snapshot(["docker/gcc"], closing_issues=[issue_ref(217)]),
+            },
+            "merge_fails": ["5"],
+        })
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual([c[2] for c in calls if c[:2] == ["issue", "view"]], ["217"])
+        self.assertEqual([c[2] for c in self.closes(calls)], ["217"])
+        self.assertIn("merged=#6\n", output)
+
+    def test_failed_issue_close_or_view_does_not_stop_other_closes_or_merges(self):
+        p, calls, output = self.run_script({
+            "prs": [{"number": 5, "isDraft": False}, {"number": 6, "isDraft": False}],
+            "pr": {
+                "5": snapshot(["Dockerfile"], closing_issues=[
+                    issue_ref(216), issue_ref(217), issue_ref(218),
+                ]),
+                "6": snapshot(["docker/gcc"], closing_issues=[issue_ref(219)]),
+            },
+            "issue_view_fails": ["216"],
+            "issue_close_fails": ["217"],
+        })
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual([c[2] for c in self.closes(calls)], ["217", "218", "219"])
+        self.assertIn("could not read linked issue #216", p.stdout)
+        self.assertIn("could not close linked issue #217", p.stdout)
+        self.assertIn("merged=#5 #6\n", output)
+
+    def test_link_removed_before_merge_is_not_closed(self):
+        p, calls, output = self.run_script({
+            "prs": [{"number": 5, "isDraft": False}],
+            "pr": {"5": snapshot(["Dockerfile"], closing_issues=[issue_ref(216), issue_ref(217)])},
+            "post_merge_closing_issues": {"5": [issue_ref(217), issue_ref(218)]},
+        })
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual([c[2] for c in calls if c[:2] == ["issue", "view"]], ["217", "218"])
+        self.assertEqual([c[2] for c in self.closes(calls)], ["217", "218"])
+        self.assertIn("merged=#5\n", output)
+
+    def test_failed_post_merge_link_read_skips_closure_and_continues(self):
+        p, calls, output = self.run_script({
+            "prs": [{"number": 5, "isDraft": False}, {"number": 6, "isDraft": False}],
+            "pr": {
+                "5": snapshot(["Dockerfile"], closing_issues=[issue_ref(216)]),
+                "6": snapshot(["docker/gcc"], closing_issues=[issue_ref(217)]),
+            },
+            "post_merge_view_fails": ["5"],
+        })
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual([c[2] for c in self.closes(calls)], ["217"])
+        self.assertIn("could not read linked issues after merge", p.stdout)
+        self.assertIn("merged=#5 #6\n", output)
 
 
 if __name__ == "__main__":
