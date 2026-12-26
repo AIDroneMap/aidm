@@ -1,1 +1,0 @@
-- In a job whose bands have images of different sizes, such as a thermal or panchromatic lens next to the others, every band now lands where it belongs (#249). Before, a smaller band was moved only part of the way, a larger one was moved too far, and a band with another aspect ratio got the wrong height. Evidence: `tests/test_band_alignment.py`.

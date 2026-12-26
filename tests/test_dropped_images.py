@@ -163,6 +163,7 @@ class TestDroppedImages(unittest.TestCase):
         self.assertIn("photo.tif will not be used: its name ends in .tif, but the file is not a TIFF", warnings)
         self.assertIn("ppm.TIFF will not be used: its name ends in .TIFF, but the file is not a TIFF", warnings)
 
+
     def test_band_count_is_read_from_tiff_only(self):
         png = os.path.join(self.images_dir, "photo.tif")
         Image.new("RGB", (64, 48)).save(png, format="PNG")
