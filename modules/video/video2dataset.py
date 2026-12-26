@@ -1,5 +1,7 @@
+import contextlib
 import datetime
 from fractions import Fraction
+import hashlib
 import io
 from math import ceil, floor
 import time
@@ -19,6 +21,90 @@ from modules import log
 from modules.net import download
 from modules.video.srtparser import SrtFileParser
 from modules.video.gpxparser import GpxFileParser, get_video_start_time
+
+VIDEO_FORMAT_WHITELIST = "mov,mp4,m4a,3gp,3g2,mj2,mpegts"
+ISO_BMFF_EXTENSIONS = (".mp4", ".mov", ".lrv")
+# Top-level boxes recognized for ISO BMFF and QuickTime containers, including
+# standard media/padding boxes and camera/fragmented variants.
+ISO_BMFF_BOX_TYPES = (
+    b"ftyp", b"moov", b"mdat", b"free", b"wide", b"skip",
+    b"pnot", b"styp", b"uuid", b"pdin", b"meta", b"udta",
+)
+MPEGTS_SYNC_BYTE = 0x47
+FFMPEG_DOWNLOADS = {
+    ("7.0.2", "amd64"): (
+        "https://github.com/pierotofy/photogrammetry-tools/releases/download/v1.0.0/ffmpeg-7.0.2-amd64.zip",
+        "113f72a7677632daacdb23ccb4e5fda323050c8e6806c90ee00fc5ff7081747e",
+    ),
+    ("7.0.2", "arm64"): (
+        "https://github.com/pierotofy/photogrammetry-tools/releases/download/v1.0.0/ffmpeg-7.0.2-arm64.zip",
+        "146d65b5d392e1a73e9358674e5a33a551ec544706beab2a83d19ba897398f52",
+    ),
+    ("7.0.2", "win64"): (
+        "https://github.com/pierotofy/photogrammetry-tools/releases/download/v1.0.0/ffmpeg-7.0.2-win64.zip",
+        "8e2a915029d36df6eb8dd68ac74ef919785af218ee2b218e3c0c86147a3bb84b",
+    ),
+}
+
+
+def _sha256_file(path):
+    """Compute the hex SHA-256 digest of a file in chunks."""
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _has_mpegts_sync(header):
+    # Accept standard 188-byte streams aligned at byte 0 with two packets.
+    if len(header) >= 189 and header[0] == MPEGTS_SYNC_BYTE and header[188] == MPEGTS_SYNC_BYTE:
+        return True
+    # Also accept shifted boundaries and 192-byte M2TS/BDAV or 204-byte FEC layouts
+    # when three consecutive sync bytes line up at one packet stride.
+    sync_byte = bytes((MPEGTS_SYNC_BYTE,))
+    for packet_size in (188, 192, 204):
+        limit = len(header) - 2 * packet_size
+        if limit <= 0:
+            continue
+        start = header.find(sync_byte, 0, limit)
+        while start != -1:
+            if header[start + packet_size] == MPEGTS_SYNC_BYTE and header[start + 2 * packet_size] == MPEGTS_SYNC_BYTE:
+                return True
+            start = header.find(sync_byte, start + 1, limit)
+    return False
+
+
+def check_video_container(file_path):
+    """Return True when file_path starts with a header matching its video extension."""
+    ext = os.path.splitext(file_path)[1].lower()
+    try:
+        if ext in ISO_BMFF_EXTENSIONS:
+            with open(file_path, "rb") as f:
+                header = f.read(8)
+            return len(header) == 8 and header[4:8] in ISO_BMFF_BOX_TYPES
+        if ext == ".ts":
+            with open(file_path, "rb") as f:
+                header = f.read(2048)
+            return _has_mpegts_sync(header)
+    except OSError:
+        return False
+    return False
+
+
+@contextlib.contextmanager
+def _opencv_capture_options():
+    """Set OPENCV_FFMPEG_CAPTURE_OPTIONS to the supported video demuxers and restore it after."""
+    key = "OPENCV_FFMPEG_CAPTURE_OPTIONS"
+    previous = os.environ.get(key)
+    os.environ[key] = "format_whitelist;" + VIDEO_FORMAT_WHITELIST
+    try:
+        yield
+    finally:
+        if previous is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = previous
 
 class Video2Dataset:
     def __init__(self, input, output, max_dimension=None, limit=None, use_loc_parsers=True):
@@ -66,8 +152,19 @@ class Video2Dataset:
             file_name = os.path.basename(input_file)
             log.INFO("Processing video: {}".format(input_file))
 
+            if not check_video_container(input_file):
+                log.WARNING("Skipping %s: file header does not match its container" % input_file)
+                continue
+
             # get video info
-            video_info = get_video_info(input_file)
+            try:
+                video_info = get_video_info(input_file)
+            except ValueError as e:
+                log.WARNING("Skipping %s: %s" % (input_file, e))
+                continue
+            if video_info.frame_rate <= 0:
+                log.WARNING("Skipping %s: invalid frame rate %s" % (input_file, video_info.frame_rate))
+                continue
             log.INFO(video_info)
 
             # Set pseudo start time
@@ -119,10 +216,11 @@ class Video2Dataset:
             
 
             # open video file
-            cap = cv2.VideoCapture(input_file)
+            with _opencv_capture_options():
+                cap = cv2.VideoCapture(input_file)
             if (not cap.isOpened()):
                 log.INFO("Error opening video stream or file")
-                return
+                continue
 
             self.frames_memory = []
             frame_index = 0
@@ -322,14 +420,19 @@ class Video2Dataset:
 
 
 def get_video_info(input_file):
+    if not check_video_container(input_file):
+        raise ValueError("File header does not match video container: %s" % input_file)
 
-    video = cv2.VideoCapture(input_file)
-    basename = os.path.splitext(os.path.basename(input_file))[0]
-
-    total_frames = int(video.get(cv2.CAP_PROP_FRAME_COUNT))
-    frame_rate = video.get(cv2.CAP_PROP_FPS)
-
-    video.release()
+    with _opencv_capture_options():
+        video = cv2.VideoCapture(input_file)
+    try:
+        if not video.isOpened():
+            raise ValueError("Cannot open video stream or file: %s" % input_file)
+        basename = os.path.splitext(os.path.basename(input_file))[0]
+        total_frames = int(video.get(cv2.CAP_PROP_FRAME_COUNT))
+        frame_rate = video.get(cv2.CAP_PROP_FPS)
+    finally:
+        video.release()
 
     return collections.namedtuple("VideoInfo", ["total_frames", "frame_rate", "basename"])(total_frames, frame_rate, basename)
 
@@ -404,6 +507,10 @@ def extract_subtitles(video_file, overwrite=False):
     if os.path.isfile(srt_file) and not overwrite:
         return
 
+    if not check_video_container(video_file):
+        log.WARNING("Skipping subtitle extraction for %s: file header does not match its container" % os.path.basename(video_file))
+        return
+
     ffmpeg_bin = get_ffmpeg()
     if ffmpeg_bin is None:
         log.WARNING("Cannot extract subtitles, no ffmpeg")
@@ -411,7 +518,8 @@ def extract_subtitles(video_file, overwrite=False):
 
     try:
         # A partial file would be taken as subtitles that the user provided
-        system.run([ffmpeg_bin, "-i", video_file, "-map", "0:s:0", "-f", "srt", srt_file + ".tmp", "-y", "-hide_banner", "-loglevel", "panic"])
+        system.run([ffmpeg_bin, "-format_whitelist", VIDEO_FORMAT_WHITELIST, "-i", video_file,
+                    "-map", "0:s:0", "-f", "srt", srt_file + ".tmp", "-y", "-hide_banner", "-loglevel", "panic"])
         os.replace(srt_file + ".tmp", srt_file)
     except:
         log.INFO(f"No subtitles found in {os.path.basename(video_file)}")
@@ -432,49 +540,65 @@ def get_ffmpeg(version = '7.0.2'):
     
     if not os.path.isdir(base_dir):
         os.makedirs(base_dir, exist_ok=True)
-    
-    machine = platform.machine().lower()
-    url = f"https://github.com/pierotofy/photogrammetry-tools/releases/download/v1.0.0/ffmpeg-{version}-amd64.zip"
-    
-    if "arm" in machine:
-        url = f"https://github.com/pierotofy/photogrammetry-tools/releases/download/v1.0.0/ffmpeg-{version}-arm64.zip"
-
-    if is_windows:
-        url = f"https://github.com/pierotofy/photogrammetry-tools/releases/download/v1.0.0/ffmpeg-{version}-win64.zip"
 
     # Check if we need to download it
     ffmpeg_bin = os.path.join(base_dir, exe_name)
-    if not os.path.isfile(ffmpeg_bin):
-        log.INFO("Downloading ffmpeg from %s ..." % url)
-
-        last_update = 0
-
-        def callback(progress):
-            nonlocal last_update
-
-            time_has_elapsed = time.time() - last_update >= 2
-
-            if time_has_elapsed or int(progress) == 100:
-                log.INFO("Downloading: %s%%" % int(progress))
-                last_update = time.time()
-
-        try:
-            downloaded_file = download(url, base_dir, progress_callback=callback)
-        except Exception as e:
-            log.WARNING("Cannot download %s: %s" % (url, str(e)))
-            return None
-
-        if os.path.basename(downloaded_file).lower().endswith(".zip"):
-            log.INFO("Extracting %s ..." % downloaded_file)
-            with zipfile.ZipFile(downloaded_file, 'r') as z:
-                z.extractall(base_dir)
-            os.remove(downloaded_file)
-        
-        if not os.path.isfile(ffmpeg_bin):
-            log.WARNING("Cannot find %s (is the URL correct?)" % ffmpeg_bin)
-            return None
-        if not is_windows and not os.access(ffmpeg_bin, os.X_OK):
-            os.chmod(ffmpeg_bin, 0o755)
+    if os.path.isfile(ffmpeg_bin):
         return ffmpeg_bin
+
+    machine = platform.machine().lower()
+    if is_windows:
+        platform_key = "win64"
+    elif "arm" in machine or "aarch64" in machine:
+        platform_key = "arm64"
     else:
+        platform_key = "amd64"
+
+    entry = FFMPEG_DOWNLOADS.get((version, platform_key))
+    if entry is None:
+        log.WARNING("No pinned FFmpeg download for version %s on %s" % (version, platform_key))
+        return None
+    url, expected_sha256 = entry
+
+    log.INFO("Downloading ffmpeg from %s ..." % url)
+
+    last_update = 0
+
+    def callback(progress):
+        nonlocal last_update
+
+        time_has_elapsed = time.time() - last_update >= 2
+
+        if time_has_elapsed or int(progress) == 100:
+            log.INFO("Downloading: %s%%" % int(progress))
+            last_update = time.time()
+
+    try:
+        with tempfile.TemporaryDirectory(prefix="ffmpeg-", dir=base_dir) as tmp_dir:
+            try:
+                downloaded_file = download(url, tmp_dir, progress_callback=callback)
+            except Exception as e:
+                log.WARNING("Cannot download %s: %s" % (url, str(e)))
+                return None
+
+            actual_sha256 = _sha256_file(downloaded_file)
+            if actual_sha256 != expected_sha256:
+                log.WARNING("SHA-256 mismatch for %s: expected %s, got %s" % (url, expected_sha256, actual_sha256))
+                return None
+
+            if os.path.basename(downloaded_file).lower().endswith(".zip"):
+                log.INFO("Extracting %s ..." % downloaded_file)
+                with zipfile.ZipFile(downloaded_file, 'r') as z:
+                    z.extractall(tmp_dir)
+
+            tmp_bin = os.path.join(tmp_dir, exe_name)
+            if not os.path.isfile(tmp_bin):
+                log.WARNING("Cannot find %s in downloaded archive" % exe_name)
+                return None
+            if not is_windows and not os.access(tmp_bin, os.X_OK):
+                os.chmod(tmp_bin, 0o755)
+            os.replace(tmp_bin, ffmpeg_bin)
         return ffmpeg_bin
+    except Exception as e:
+        log.WARNING("Cannot install ffmpeg from %s: %s" % (url, str(e)))
+        return None
