@@ -189,7 +189,7 @@ def check_project_path(path):
         raise ExitException(
             "Cannot use project path %s: it holds '%s', and OpenSfM opens only plain letters in a path on this Windows system. "
             "Use a project folder whose whole path has only plain letters (a to z, no accents), digits and "
-            "common signs, and try again. Photo names can keep their accents."
+            "common signs, and try again."
             % (full_path, next(c for c in full_path if not c.isascii()))
         )
 
