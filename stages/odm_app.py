@@ -44,13 +44,64 @@ ORTHOPHOTO_OUTPUT_FILES = (
 
 TILE_FILE_RE = re.compile(r"^\d+\.png$")
 
+OPENMVS_OUTPUT_FILES = (
+    "scene.mvs",
+    "Densify.ini",
+    "subscene-config.ini",
+    "scene_dense.mvs",
+    "scene_dense.ply",
+    "scene_dense_dense_filtered.mvs",
+    "scene_dense_dense_filtered.ply",
+)
 
-def _dir_has_entries(path):
+OPENMVS_SUBSCENE_RE = re.compile(
+    r"^scene_\d{4}(?:\.mvs|_dense\.mvs|_dense\.ply|_dense_dense_filtered\.ply)$"
+)
+
+ENTWINE_DATA_EXTS = (".laz", ".las", ".bin", ".zst")
+
+
+def _dir_has_matching_file(path, predicate):
+    if not os.path.isdir(path):
+        return False
     try:
         with os.scandir(path) as entries:
-            return any(True for _ in entries)
+            return any(entry.is_file() and predicate(entry.name) for entry in entries)
     except OSError:
         return False
+
+
+def _has_openmvs_outputs(path):
+    """True if path holds OpenMVS files written by ODMOpenMVSStage."""
+    if _dir_has_matching_file(path, lambda name: name in OPENMVS_OUTPUT_FILES or OPENMVS_SUBSCENE_RE.match(name)):
+        return True
+    return _dir_has_matching_file(os.path.join(path, "depthmaps"), lambda name: name.endswith(".dmap"))
+
+
+def _has_entwine_outputs(path):
+    """True if path holds EPT artifacts written by entwine or untwine."""
+    if _dir_has_matching_file(path, lambda name: name in ("ept.json", "ept-build.json")):
+        return True
+    if _dir_has_matching_file(os.path.join(path, "ept-data"), lambda name: name.lower().endswith(ENTWINE_DATA_EXTS)):
+        return True
+    for subdir in ("ept-hierarchy", "ept-sources"):
+        if _dir_has_matching_file(os.path.join(path, subdir), lambda name: name.endswith(".json")):
+            return True
+    return False
+
+
+def _has_codem_outputs(path):
+    """True if path holds alignment stats written by compute_alignment_matrix."""
+    return os.path.isfile(os.path.join(path, "registration.json"))
+
+
+def _has_3d_tiles_outputs(path):
+    """True if path holds 3D Tiles artifacts written by build_3dtiles."""
+    return (
+        os.path.isfile(os.path.join(path, "model", "tileset.json"))
+        or os.path.isfile(os.path.join(path, "pointcloud", "tileset.json"))
+        or _has_entwine_outputs(os.path.join(path, "pointcloud", "entwine"))
+    )
 
 
 def _has_tile_outputs(path):
@@ -121,12 +172,12 @@ def find_earlier_run_outputs(args, outputs):
         if not expected and os.path.isfile(path):
             found.append(_rel_path(project_path, path))
 
-    def check_dir(expected, path, has_outputs=_dir_has_entries):
+    def check_dir(expected, path, has_outputs):
         if not expected and has_outputs(path):
             found.append(_rel_path(project_path, path, is_dir=True))
 
     # OpenMVS intermediate outputs when --fast-orthophoto skips dense reconstruction
-    check_dir(is_large or not args.fast_orthophoto, tree.openmvs)
+    check_dir(is_large or not args.fast_orthophoto, tree.openmvs, _has_openmvs_outputs)
 
     # Meshing
     check_file(makes_3d, tree.odm_mesh)
@@ -157,7 +208,7 @@ def find_earlier_run_outputs(args, outputs):
     check_file(makes_pc and args.pc_classify, tree.path("odm_georeferencing", "pc_classify_done.txt"))
     check_file(makes_pc and args.pc_csv, tree.odm_georeferencing_xyz_file)
     check_file(makes_pc and args.pc_las, tree.odm_georeferencing_model_las)
-    check_dir(makes_pc and args.pc_ept, tree.entwine_pointcloud)
+    check_dir(makes_pc and args.pc_ept, tree.entwine_pointcloud, _has_entwine_outputs)
     check_file(makes_pc and args.pc_copc, io.related_file_path(tree.odm_georeferencing_model_laz, postfix=".copc"))
 
     check_file(is_large or (is_georef and has_bounds), tree.path("odm_georeferencing", "odm_georeferenced_model.bounds.gpkg"))
@@ -165,7 +216,7 @@ def find_earlier_run_outputs(args, outputs):
 
     makes_align = (not is_large) and (tree.odm_align_file is not None)
     check_file(makes_align, tree.odm_georeferencing_alignment_matrix)
-    check_dir(makes_align, tree.path("opensfm", "stats", "codem"))
+    check_dir(makes_align, tree.path("opensfm", "stats", "codem"), _has_codem_outputs)
 
     # DEMs and DEM tiles
     check_file(makes_dsm, tree.path("odm_dem", "dsm.tif"))
@@ -205,7 +256,7 @@ def find_earlier_run_outputs(args, outputs):
     check_file(makes_report and args.dtm, tree.path("opensfm", "stats", "dtm.png.aux.xml"))
 
     # 3D Tiles
-    check_dir(bool(getattr(args, '3d_tiles', False)), tree.ogc_tiles)
+    check_dir(bool(getattr(args, '3d_tiles', False)), tree.ogc_tiles, _has_3d_tiles_outputs)
 
     return found
 

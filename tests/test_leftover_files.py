@@ -270,11 +270,50 @@ class TestEarlierRunOutputs(unittest.TestCase):
         _touch(os.path.join(self.project, "dsm_tiles", "19", "1", "notes.txt"))
         _touch(os.path.join(self.project, "dtm_tiles", "notes.txt"))
         _touch(os.path.join(self.project, "orthophoto_tiles", "notes.txt"))
+        _touch(os.path.join(self.project, "3d_tiles", "notes.txt"))
+        _touch(os.path.join(self.project, "3d_tiles", "model", "notes.txt"))
+        _touch(os.path.join(self.project, "3d_tiles", "pointcloud", "notes.txt"))
+        _touch(os.path.join(self.project, "3d_tiles", "pointcloud", "entwine", "notes.txt"))
+        _touch(os.path.join(self.project, "opensfm", "undistorted", "openmvs", "notes.txt"))
+        _touch(os.path.join(self.project, "opensfm", "undistorted", "openmvs", "depthmaps", "notes.txt"))
+        os.makedirs(os.path.join(self.project, "opensfm", "undistorted", "openmvs", "scene.mvs"))
+        _touch(os.path.join(self.project, "entwine_pointcloud", "notes.txt"))
+        _touch(os.path.join(self.project, "entwine_pointcloud", "ept-data", "notes.txt"))
+        _touch(os.path.join(self.project, "entwine_pointcloud", "ept-hierarchy", "notes.txt"))
+        _touch(os.path.join(self.project, "entwine_pointcloud", "ept-sources", "notes.txt"))
+        os.makedirs(os.path.join(self.project, "entwine_pointcloud", "ept.json"))
+        _touch(os.path.join(self.project, "opensfm", "stats", "codem", "notes.txt"))
+        os.makedirs(os.path.join(self.project, "opensfm", "stats", "codem", "registration.json"))
 
-        args = _parse_args(self.project, ["--skip-orthophoto", "--skip-3dmodel"])
+        args = _parse_args(self.project, ["--skip-orthophoto", "--skip-3dmodel", "--fast-orthophoto"])
         self.assertEqual(find_earlier_run_outputs(args, self._outputs()), [])
         args_use3d = _parse_args(self.project, ["--use-3dmesh"])
         self.assertEqual(find_earlier_run_outputs(args_use3d, self._outputs()), [])
+
+    def test_folder_predicates_match_engine_artifacts(self):
+        cases = (
+            ("3d_tiles/model/tileset.json", "3d_tiles/"),
+            ("3d_tiles/pointcloud/tileset.json", "3d_tiles/"),
+            ("3d_tiles/pointcloud/entwine/ept.json", "3d_tiles/"),
+            ("opensfm/undistorted/openmvs/scene_0000_dense_dense_filtered.ply", "opensfm/undistorted/openmvs/"),
+            ("opensfm/undistorted/openmvs/depthmaps/depth0000.dmap", "opensfm/undistorted/openmvs/"),
+            ("entwine_pointcloud/ept-data/0-0-0-0.laz", "entwine_pointcloud/"),
+            ("entwine_pointcloud/ept-hierarchy/0-0-0-0.json", "entwine_pointcloud/"),
+            ("entwine_pointcloud/ept-sources/manifest.json", "entwine_pointcloud/"),
+            ("opensfm/stats/codem/registration.json", "opensfm/stats/codem/"),
+        )
+        for rel, expected in cases:
+            with self.subTest(rel=rel):
+                project = os.path.join(self.tmp.name, "case_" + rel.replace("/", "_").replace(".", "_"))
+                tree = types.ODM_Tree(project)
+                _touch(os.path.join(project, rel))
+                args = _parse_args(project, ["--dsm", "--fast-orthophoto"])
+                outputs = {
+                    "tree": tree,
+                    "reconstruction": _FakeReconstruction(georeferenced=True, has_gcp=False),
+                    "large": False,
+                }
+                self.assertEqual(find_earlier_run_outputs(args, outputs), [expected])
 
     def test_skip_options_name_folders_once(self):
         self._populate_standard_results()
@@ -366,7 +405,7 @@ class TestEarlierRunOutputs(unittest.TestCase):
         _touch(os.path.join(self.project, "odm_orthophoto", "cutline.gpkg"))
         _touch(os.path.join(self.project, "odm_orthophoto", "odm_orthophoto_cut.tif"))
         _touch(os.path.join(self.project, "odm_orthophoto", "odm_orthophoto_feathered.tif"))
-        _touch(os.path.join(self.project, "3d_tiles", "tileset.json"))
+        _touch(os.path.join(self.project, "3d_tiles", "model", "tileset.json"))
         _touch(os.path.join(self.project, "odm_georeferencing", "alignment_matrix.json"))
         _touch(os.path.join(self.project, "opensfm", "stats", "codem", "registration.json"))
         _touch(os.path.join(self.project, "opensfm", "undistorted", "openmvs", "scene.mvs"))
