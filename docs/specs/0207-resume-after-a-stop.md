@@ -42,11 +42,20 @@ deletes it.
 - **Disk space.** `--optimize-disk-space` deletes the inputs of a stage. This
   now happens after the stage is recorded as finished, because the stage
   cannot run again without them.
-  A submodel that ended has no journal. When it starts again and
-  `opensfm/tracks.csv` is deleted, its stages from `opensfm` to
-  `odm_georeferencing` that left results count as finished.
+  When a later start has to run a stage again and the input of that stage is
+  deleted, the start begins at `opensfm`. The stages then run as after a
+  changed option: each one replaces what it makes, and the results that only
+  the earlier options made stay. A finished project keeps no journal.
+  There a missing `opensfm/tracks.csv` tells that the option was used, and the
+  stages from `opensfm` to `odm_georeferencing` that left results count as
+  finished.
 - **Copies.** The folder of `--copy-to` lies outside the project. Its copies
-  stay until the new results are there, and are replaced then.
+  stay until the new results are there, and are replaced then. A copy that
+  differs from the result in the project is replaced as well, whatever start
+  made the result.
+- **Processing time.** The journal holds the time that each finished stage and
+  step took. The report adds it to the time of its own start. The work after
+  the last finished step of a stopped run is lost, and so is its time.
 - **Values in memory.** A finished stage computes again what a later stage
   takes from memory and not from a file, such as the automatic boundary.
 - **Lost machine.** Written files are sent to the disk before a stage or a

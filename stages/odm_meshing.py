@@ -11,6 +11,7 @@ from modules.dem import commands
 
 class ODMeshingStage(types.ODM_Stage):
     writes = ["odm_meshing"]
+    needs = {"odm_filterpoints/point_cloud.ply": "odm_filterpoints"}
 
     def process(self, args, outputs):
         tree = outputs['tree']

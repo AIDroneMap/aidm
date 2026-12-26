@@ -442,6 +442,11 @@ class ODM_Stage:
     # True for a stage that records steps, to keep them after a stop
     has_steps = False
 
+    # What the stage reads and --optimize-disk-space deletes once no later stage
+    # needs it: glob pattern relative to the project folder, and the name of the
+    # stage that makes it
+    needs = {}
+
     # RunJournal of the run. Without one the stage goes by the files it finds.
     journal = None
 
