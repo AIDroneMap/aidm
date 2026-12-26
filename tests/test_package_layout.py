@@ -444,6 +444,148 @@ class TestGdalToolFailures(unittest.TestCase):
                       configure.PACKAGE_CHECK)
 
 
+class TestOpensfmUtf8Failures(unittest.TestCase):
+    """The OpenSfM UTF-8 photo name probe of the package check."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        if importlib.util.find_spec("PIL") is None:
+            class FakeImage:
+                def __init__(self, size):
+                    self.size = size
+
+                def save(self, path, format=None):
+                    assert format == "JPEG", format
+                    Path(path).write_bytes(b"\xff\xd8\xff\xd9")
+
+            pil_image = SimpleNamespace(frombytes=lambda mode, size, data: FakeImage(size))
+            pil = SimpleNamespace(Image=pil_image)
+            patcher = mock.patch.dict(sys.modules, {"PIL": pil, "PIL.Image": pil_image})
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def make_context(self, writer):
+        class FakeContext:
+            def __init__(self, project):
+                self.project = project
+
+            def run(self, command):
+                assert command == "extract_metadata", command
+                writer(self.project)
+
+        return FakeContext
+
+    def test_matching_exif_name_and_size_passes(self):
+        def writer(project):
+            with open(os.path.join(project, "image_list.txt"), encoding="utf-8") as f:
+                photo = f.read().strip()
+            self.assertEqual(os.path.basename(photo), "caf\u00e9.jpg")
+            self.assertTrue(os.path.isfile(photo))
+            exif_dir = os.path.join(project, "exif")
+            os.makedirs(exif_dir)
+            with open(os.path.join(exif_dir, "caf\u00e9.jpg.exif"), "w", encoding="utf-8") as f:
+                json.dump({"width": 64, "height": 48}, f)
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(configure.opensfm_utf8_failures(self.tmp.name, self.make_context(writer)), [])
+        self.assertIn("Ran OSFMContext.run('extract_metadata')", out.getvalue())
+
+    def test_mojibake_exif_name_fails_even_when_run_returns_zero(self):
+        def writer(project):
+            exif_dir = os.path.join(project, "exif")
+            os.makedirs(exif_dir)
+            mojibake = "caf\u00e9.jpg".encode("utf-8").decode("cp1252")
+            with open(os.path.join(exif_dir, mojibake + ".exif"), "w", encoding="utf-8") as f:
+                json.dump({"width": 64, "height": 48}, f)
+
+        failures = configure.opensfm_utf8_failures(self.tmp.name, self.make_context(writer))
+        self.assertEqual(len(failures), 1)
+        self.assertIn("caf\\xe9.jpg.exif", failures[0])
+
+    def test_wrong_size_in_exif_fails(self):
+        def writer(project):
+            exif_dir = os.path.join(project, "exif")
+            os.makedirs(exif_dir)
+            with open(os.path.join(exif_dir, "caf\u00e9.jpg.exif"), "w", encoding="utf-8") as f:
+                json.dump({"width": 10, "height": 10}, f)
+
+        failures = configure.opensfm_utf8_failures(self.tmp.name, self.make_context(writer))
+        self.assertEqual(len(failures), 1)
+        self.assertIn("10x10", failures[0])
+
+    def test_failed_run_is_reported(self):
+        def writer(_project):
+            raise RuntimeError("boom")
+
+        failures = configure.opensfm_utf8_failures(self.tmp.name, self.make_context(writer))
+        self.assertEqual(len(failures), 1)
+        self.assertIn("RuntimeError: boom", failures[0])
+
+    def test_ascii_parent_is_kept(self):
+        if not os.path.abspath(self.tmp.name).isascii():
+            self.skipTest("temporary directory path is not ASCII")
+        seen = []
+
+        def writer(project):
+            seen.append(project)
+            exif_dir = os.path.join(project, "exif")
+            os.makedirs(exif_dir)
+            with open(os.path.join(exif_dir, "caf\u00e9.jpg.exif"), "w", encoding="utf-8") as f:
+                json.dump({"width": 64, "height": 48}, f)
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            failures = configure.opensfm_utf8_failures(self.tmp.name, self.make_context(writer))
+        self.assertEqual(failures, [])
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(Path(seen[0]).parent.resolve(), Path(self.tmp.name).resolve())
+        self.assertFalse(os.path.exists(seen[0]))
+
+    def test_non_ascii_parent_uses_ascii_fallback_and_cleans_up(self):
+        accent_parent = Path(self.tmp.name, "caf\u00e9")
+        accent_parent.mkdir()
+        seen = []
+
+        def writer(project):
+            seen.append(project)
+            self.assertTrue(os.path.abspath(project).isascii(), project)
+            exif_dir = os.path.join(project, "exif")
+            os.makedirs(exif_dir)
+            with open(os.path.join(exif_dir, "caf\u00e9.jpg.exif"), "w", encoding="utf-8") as f:
+                json.dump({"width": 64, "height": 48}, f)
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            failures = configure.opensfm_utf8_failures(str(accent_parent), self.make_context(writer))
+        self.assertEqual(failures, [])
+        self.assertEqual(len(seen), 1)
+        self.assertFalse(Path(seen[0]).resolve().is_relative_to(accent_parent.resolve()))
+        self.assertFalse(os.path.exists(seen[0]))
+
+    def test_no_usable_ascii_folder_reports_failure(self):
+        accent_parent = Path(self.tmp.name, "caf\u00e9")
+        accent_parent.mkdir()
+        called = []
+
+        def writer(project):
+            called.append(project)
+
+        with mock.patch.object(tempfile, "TemporaryDirectory", side_effect=PermissionError("denied")):
+            failures = configure.opensfm_utf8_failures(str(accent_parent), self.make_context(writer))
+        self.assertEqual(called, [])
+        self.assertEqual(len(failures), 1)
+        self.assertIn("ASCII temporary folder", failures[0])
+        self.assertIn("TEMP", failures[0])
+        self.assertIn("TMP", failures[0])
+        self.assertIn("denied", failures[0])
+
+    def test_the_check_script_carries_it_as_ascii(self):
+        self.assertIn(configure.inspect.getsource(configure.opensfm_utf8_failures), configure.PACKAGE_CHECK)
+        self.assertIn("opensfm_utf8_failures(os.path.dirname(sys.argv[1]), OSFMContext)", configure.PACKAGE_CHECK)
+        self.assertIn('photo_name = "caf\\u00e9.jpg"', configure.PACKAGE_CHECK)
+        self.assertTrue(configure.PACKAGE_CHECK.isascii())
+
+
 class TestReinstallFindsCv2(unittest.TestCase):
     """configure.py build reinstalls the projects whose install wrote into
     python/. With the relative install path, OpenCV's manifest names python/

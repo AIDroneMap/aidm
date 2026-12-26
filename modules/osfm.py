@@ -2,7 +2,7 @@
 OpenSfM related utils
 """
 
-import os, shutil, sys, json, argparse, copy
+import os, shutil, sys, json, argparse, copy, shlex
 import yaml
 import numpy as np
 import pyproj
@@ -152,13 +152,21 @@ class OSFMContext:
 
     def run(self, command):
         self._check_image_list()
-        osfm_bin = os.path.join(context.opensfm_path, 'bin', 'opensfm')
         # OpenSfM lets GDAL find the format of a photo that Pillow cannot read
         with rasterio.Env() as env:
             other_drivers = sorted(set(env.drivers()) - PHOTO_DRIVERS)
-        system.run('"%s" %s "%s"' %
-                    (osfm_bin, command, self.opensfm_project_path),
-                   env_vars={"GDAL_SKIP": ",".join(other_drivers)})
+        env_vars = {"GDAL_SKIP": ",".join(other_drivers)}
+        if sys.platform == 'win32':
+            # Run opensfm_main.py directly with -X utf8 so OpenSfM runs in UTF-8 mode
+            # and its exit code is not dropped by opensfm.bat's endlocal.
+            system.run([sys.executable, "-X", "utf8",
+                        os.path.join(context.opensfm_path, 'bin', 'opensfm_main.py')]
+                       + shlex.split(command) + [self.opensfm_project_path],
+                       env_vars=env_vars)
+        else:
+            system.run('"%s" %s "%s"' %
+                       (os.path.join(context.opensfm_path, 'bin', 'opensfm'), command, self.opensfm_project_path),
+                       env_vars=env_vars)
 
     def is_reconstruction_done(self):
         tracks_file = os.path.join(self.opensfm_project_path, 'tracks.csv')

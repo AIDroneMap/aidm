@@ -273,6 +273,193 @@ class TestRunOpenSfM(unittest.TestCase):
         with open(self.opensfm("image_list.txt"), "rb") as f:
             self.assertEqual(f.read(), (image_path + "\n").encode("utf-8"))
 
+    def test_run_starts_opensfm_in_utf8_mode_on_windows(self):
+        import json
+        from unittest import mock
+        from modules import system
+
+        self.write_project(perspective_camera(), stopped=True)
+        fake_opensfm = os.path.join(self.tree.root_path, "fake_opensfm")
+        os.makedirs(os.path.join(fake_opensfm, "bin"), exist_ok=True)
+        out_file = os.path.join(self.tree.root_path, "opensfm_call.json")
+        fake_main = os.path.join(fake_opensfm, "bin", "opensfm_main.py")
+        with open(fake_main, "w", encoding="utf-8") as f:
+            f.write(
+                "import json, os, sys\n"
+                f"with open({out_file!r}, 'w', encoding='utf-8') as out:\n"
+                "    json.dump({'utf8_mode': sys.flags.utf8_mode, 'argv': sys.argv[1:], 'gdal_skip': os.environ.get('GDAL_SKIP')}, out)\n"
+                "if sys.argv[1] == 'detect_features':\n"
+                "    os.makedirs(os.path.join(sys.argv[-1], 'features'), exist_ok=True)\n"
+                "    sys.exit(3)\n"
+            )
+
+        args = config.config(["--project-path", self.tree.root_path, "--skip-report"])
+        journal = RunJournal(self.tree.root_path, config.processopts)
+        journal.start(args)
+        octx = OSFMContext(self.tree.opensfm, journal)
+
+        with mock.patch.object(sys, "platform", "win32"), \
+             mock.patch.object(context, "opensfm_path", fake_opensfm):
+            octx.run("reconstruct --algorithm incremental")
+
+            with open(out_file, encoding="utf-8") as f:
+                recorded = json.load(f)
+            self.assertEqual(recorded["utf8_mode"], 1)
+            self.assertEqual(recorded["argv"], ["reconstruct", "--algorithm", "incremental", self.tree.opensfm])
+            self.assertIsNotNone(recorded["gdal_skip"])
+
+            features_dir = self.opensfm("features")
+            os.rmdir(features_dir)
+            with self.assertRaises(system.SubprocessException) as ctx:
+                octx.feature_matching()
+
+        self.assertEqual(ctx.exception.errorCode, 3)
+        self.assertFalse(journal.has_step("features"))
+        self.assertTrue(os.path.isdir(features_dir))
+        octx.discard_unfinished(journal)
+        self.assertFalse(os.path.exists(features_dir))
+
+    def test_run_sh_exports_pythonutf8(self):
+        import subprocess
+
+        stub_dir = os.path.join(self.tree.root_path, "bin")
+        os.makedirs(stub_dir)
+        stub_py = os.path.join(stub_dir, "python3")
+        out_file = os.path.join(self.tree.root_path, "utf8.txt")
+        with open(stub_py, "w", encoding="utf-8") as f:
+            f.write(
+                f"#!{sys.executable}\n"
+                "import os, subprocess, sys\n"
+                "child = subprocess.check_output([sys.executable, '-c', 'import sys; print(sys.flags.utf8_mode)'], text=True).strip()\n"
+                f"open({out_file!r}, 'w', encoding='utf-8').write(f'{{os.environ.get(\"PYTHONUTF8\")}}:{{sys.flags.utf8_mode}}:{{child}}')\n"
+            )
+        os.chmod(stub_py, 0o755)
+        env = dict(os.environ, PATH=f"{stub_dir}:{os.environ['PATH']}",
+                   PYTHONUTF8="0", PYTHONCOERCECLOCALE="0", LC_ALL="C")
+        repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        result = subprocess.run(["bash", os.path.join(repo_root, "run.sh"), "--help"], env=env)
+        self.assertEqual(result.returncode, 0)
+        with open(out_file, encoding="utf-8") as f:
+            self.assertEqual(f.read(), "1:1:1")
+
+    def _prepare_run_py_sandbox(self, log_body):
+        import shutil
+
+        repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        sandbox = os.path.join(self.tree.root_path, "run_py_sandbox")
+        modules_dir = os.path.join(sandbox, "modules")
+        os.makedirs(modules_dir, exist_ok=True)
+        run_py = os.path.join(sandbox, "run.py")
+        shutil.copy2(os.path.join(repo_root, "run.py"), run_py)
+        shutil.copy2(os.path.join(repo_root, "modules", "cpu.py"), os.path.join(modules_dir, "cpu.py"))
+        open(os.path.join(modules_dir, "__init__.py"), "w", encoding="utf-8").close()
+        with open(os.path.join(modules_dir, "log.py"), "w", encoding="utf-8") as f:
+            f.write(log_body)
+        return sandbox, run_py
+
+    def test_run_py_enables_utf8_mode(self):
+        import json
+        import subprocess
+
+        out_file = os.path.join(self.tree.root_path, "run_py_utf8.json")
+        _, run_py = self._prepare_run_py_sandbox(
+            "import json, os, subprocess, sys\n"
+            "child = subprocess.check_output([sys.executable, '-c', 'import sys; print(sys.flags.utf8_mode)'], text=True).strip()\n"
+            f"with open({out_file!r}, 'w', encoding='utf-8') as out:\n"
+            "    json.dump({'utf8_mode': sys.flags.utf8_mode, 'pythonutf8': os.environ.get('PYTHONUTF8'), 'child': child, 'argv': sys.argv[1:]}, out)\n"
+            "sys.exit(7)\n"
+        )
+
+        non_utf8_env = dict(os.environ, PYTHONUTF8="0", PYTHONCOERCECLOCALE="0", LC_ALL="C")
+        result = subprocess.run([sys.executable, run_py, "--name", "café.jpg"], env=non_utf8_env)
+        self.assertEqual(result.returncode, 7)
+        with open(out_file, encoding="utf-8") as f:
+            recorded = json.load(f)
+        self.assertEqual(recorded["utf8_mode"], 1)
+        self.assertEqual(recorded["pythonutf8"], "1")
+        self.assertEqual(recorded["child"], "1")
+        self.assertEqual(recorded["argv"], ["--name", "café.jpg"])
+
+        # When UTF-8 mode is already on, run.py still sets PYTHONUTF8=1 for child processes.
+        c_env = {k: v for k, v in os.environ.items() if k != "PYTHONUTF8"}
+        c_env.update(LC_ALL="C")
+        result = subprocess.run([sys.executable, run_py, "--name", "plain"], env=c_env)
+        self.assertEqual(result.returncode, 7)
+        with open(out_file, encoding="utf-8") as f:
+            recorded = json.load(f)
+        self.assertEqual(recorded["utf8_mode"], 1)
+        self.assertEqual(recorded["pythonutf8"], "1")
+        self.assertEqual(recorded["child"], "1")
+        self.assertEqual(recorded["argv"], ["--name", "plain"])
+
+        # With -X utf8 and PYTHONUTF8=0, child processes must still inherit PYTHONUTF8=1.
+        result = subprocess.run([sys.executable, "-X", "utf8", run_py, "--name", "flag"], env=non_utf8_env)
+        self.assertEqual(result.returncode, 7)
+        with open(out_file, encoding="utf-8") as f:
+            recorded = json.load(f)
+        self.assertEqual(recorded["utf8_mode"], 1)
+        self.assertEqual(recorded["pythonutf8"], "1")
+        self.assertEqual(recorded["child"], "1")
+        self.assertEqual(recorded["argv"], ["--name", "flag"])
+
+    def test_run_py_reads_utf8_image_list_without_utf8_env(self):
+        import json
+        import subprocess
+
+        image_list = os.path.join(self.tree.root_path, "image_list.txt")
+        expected = os.path.join(self.tree.root_path, "café.jpg") + "\n"
+        with open(image_list, "w", encoding="utf-8") as f:
+            f.write(expected)
+
+        out_file = os.path.join(self.tree.root_path, "list_read.json")
+        _, run_py = self._prepare_run_py_sandbox(
+            "import json, subprocess, sys\n"
+            f"engine_text = open({image_list!r}).read()\n"
+            f"child_text = subprocess.check_output([sys.executable, '-c', 'import sys; sys.stdout.write(open(' + repr({image_list!r}) + ').read())'], text=True)\n"
+            f"with open({out_file!r}, 'w', encoding='utf-8') as out:\n"
+            "    json.dump({'engine': engine_text, 'child': child_text}, out)\n"
+            "sys.exit(0)\n"
+        )
+
+        non_utf8_env = dict(os.environ, PYTHONUTF8="0", PYTHONCOERCECLOCALE="0", LC_ALL="C")
+        result = subprocess.run([sys.executable, run_py], env=non_utf8_env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with open(out_file, encoding="utf-8") as f:
+            recorded = json.load(f)
+        self.assertEqual(recorded["engine"], expected)
+        self.assertEqual(recorded["child"], expected)
+
+    def test_run_py_enables_utf8_mode_on_windows(self):
+        import json
+        import subprocess
+
+        out_file = os.path.join(self.tree.root_path, "win_utf8.json")
+        sandbox, run_py = self._prepare_run_py_sandbox(
+            "import json, os, sys\n"
+            f"with open({out_file!r}, 'w', encoding='utf-8') as out:\n"
+            "    json.dump({'utf8_mode': sys.flags.utf8_mode, 'pythonutf8': os.environ.get('PYTHONUTF8'), 'argv': sys.argv[1:]}, out)\n"
+            "sys.exit(7)\n"
+        )
+        wrapper = os.path.join(sandbox, "win_wrapper.py")
+        with open(wrapper, "w", encoding="utf-8") as f:
+            f.write(
+                "import sys\n"
+                f"sys.path.insert(0, {sandbox!r})\n"
+                f"sys.argv = [{run_py!r}] + sys.argv[1:]\n"
+                "sys.platform = 'win32'\n"
+                f"with open({run_py!r}, encoding='utf-8') as fh:\n"
+                f"    exec(compile(fh.read(), {run_py!r}, 'exec'), {{'__name__': '__main__', '__file__': {run_py!r}}})\n"
+            )
+
+        non_utf8_env = dict(os.environ, PYTHONUTF8="0", PYTHONCOERCECLOCALE="0", LC_ALL="C")
+        result = subprocess.run([sys.executable, wrapper, "--name", "café.jpg"], env=non_utf8_env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 7, result.stderr)
+        with open(out_file, encoding="utf-8") as f:
+            recorded = json.load(f)
+        self.assertEqual(recorded["utf8_mode"], 1)
+        self.assertEqual(recorded["pythonutf8"], "1")
+        self.assertEqual(recorded["argv"], ["--name", "café.jpg"])
+
     def test_other_cameras_keep_their_configuration(self):
         settings, image_path = self.write_project(perspective_camera(), stopped=False)
         self.run_stage(image_path)
