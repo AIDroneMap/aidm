@@ -1938,13 +1938,29 @@ import sqlite3
 # Python processes the engine starts, through the engine's own runner.
 try:
     from modules import context, system
-    for cmd in ('"%s" -c "import pdal"' % sys.executable,
-                '"%s" --help' % os.path.join(context.opensfm_path, "bin", "opensfm")):
-        try:
-            system.run(cmd, quiet=True)
-            print("Ran %s" % cmd)
-        except Exception as e:
-            failures.append("%s failed: %s" % (cmd, e))
+    from modules.osfm import OSFMContext
+    cmd = '"%s" -c "import pdal"' % sys.executable
+    try:
+        system.run(cmd, quiet=True)
+        print("Ran %s" % cmd)
+    except Exception as e:
+        failures.append("%s failed: %s" % (cmd, e))
+    octx = OSFMContext(os.path.dirname(sys.argv[1]))
+    try:
+        octx.run("--help")
+        print("Ran OSFMContext.run('--help')")
+    except Exception as e:
+        failures.append("OSFMContext.run('--help') failed: %s" % e)
+    try:
+        octx.run("unknown_command")
+        failures.append("OSFMContext.run('unknown_command') returned 0 instead of failing")
+    except system.SubprocessException as e:
+        if e.errorCode == 0:
+            failures.append("OSFMContext.run('unknown_command') returned exit code 0")
+        else:
+            print("OSFMContext.run('unknown_command') failed as expected with %s" % e.errorCode)
+    except Exception as e:
+        failures.append("OSFMContext.run('unknown_command') raised %s: %s" % (type(e).__name__, e))
 except Exception as e:
     failures.append("cannot load the engine's runner: %s: %s" % (type(e).__name__, e))
 

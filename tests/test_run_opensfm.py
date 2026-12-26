@@ -273,6 +273,75 @@ class TestRunOpenSfM(unittest.TestCase):
         with open(self.opensfm("image_list.txt"), "rb") as f:
             self.assertEqual(f.read(), (image_path + "\n").encode("utf-8"))
 
+    def test_run_starts_opensfm_in_utf8_mode_on_windows(self):
+        import json
+        from unittest import mock
+        from modules import system
+
+        self.write_project(perspective_camera(), stopped=True)
+        fake_opensfm = os.path.join(self.tree.root_path, "fake_opensfm")
+        os.makedirs(os.path.join(fake_opensfm, "bin"), exist_ok=True)
+        out_file = os.path.join(self.tree.root_path, "opensfm_call.json")
+        fake_main = os.path.join(fake_opensfm, "bin", "opensfm_main.py")
+        with open(fake_main, "w", encoding="utf-8") as f:
+            f.write(
+                "import json, os, sys\n"
+                f"with open({out_file!r}, 'w', encoding='utf-8') as out:\n"
+                "    json.dump({'utf8_mode': sys.flags.utf8_mode, 'argv': sys.argv[1:], 'gdal_skip': os.environ.get('GDAL_SKIP')}, out)\n"
+                "if sys.argv[1] == 'detect_features':\n"
+                "    os.makedirs(os.path.join(sys.argv[-1], 'features'), exist_ok=True)\n"
+                "    sys.exit(3)\n"
+            )
+
+        args = config.config(["--project-path", self.tree.root_path, "--skip-report"])
+        journal = RunJournal(self.tree.root_path, config.processopts)
+        journal.start(args)
+        octx = OSFMContext(self.tree.opensfm, journal)
+
+        with mock.patch.object(sys, "platform", "win32"), \
+             mock.patch.object(context, "opensfm_path", fake_opensfm):
+            octx.run("reconstruct --algorithm incremental")
+
+            with open(out_file, encoding="utf-8") as f:
+                recorded = json.load(f)
+            self.assertEqual(recorded["utf8_mode"], 1)
+            self.assertEqual(recorded["argv"], ["reconstruct", "--algorithm", "incremental", self.tree.opensfm])
+            self.assertIsNotNone(recorded["gdal_skip"])
+
+            features_dir = self.opensfm("features")
+            os.rmdir(features_dir)
+            with self.assertRaises(system.SubprocessException) as ctx:
+                octx.feature_matching()
+
+        self.assertEqual(ctx.exception.errorCode, 3)
+        self.assertFalse(journal.has_step("features"))
+        self.assertTrue(os.path.isdir(features_dir))
+        octx.discard_unfinished(journal)
+        self.assertFalse(os.path.exists(features_dir))
+
+    def test_run_sh_exports_pythonutf8(self):
+        import subprocess
+
+        stub_dir = os.path.join(self.tree.root_path, "bin")
+        os.makedirs(stub_dir)
+        stub_py = os.path.join(stub_dir, "python3")
+        out_file = os.path.join(self.tree.root_path, "utf8.txt")
+        with open(stub_py, "w", encoding="utf-8") as f:
+            f.write(
+                f"#!{sys.executable}\n"
+                "import os, subprocess, sys\n"
+                "child = subprocess.check_output([sys.executable, '-c', 'import sys; print(sys.flags.utf8_mode)'], text=True).strip()\n"
+                f"open({out_file!r}, 'w', encoding='utf-8').write(f'{{os.environ.get(\"PYTHONUTF8\")}}:{{sys.flags.utf8_mode}}:{{child}}')\n"
+            )
+        os.chmod(stub_py, 0o755)
+        env = dict(os.environ, PATH=f"{stub_dir}:{os.environ['PATH']}",
+                   PYTHONUTF8="0", PYTHONCOERCECLOCALE="0", LC_ALL="C")
+        repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        result = subprocess.run(["bash", os.path.join(repo_root, "run.sh"), "--help"], env=env)
+        self.assertEqual(result.returncode, 0)
+        with open(out_file, encoding="utf-8") as f:
+            self.assertEqual(f.read(), "1:1:1")
+
     def test_other_cameras_keep_their_configuration(self):
         settings, image_path = self.write_project(perspective_camera(), stopped=False)
         self.run_stage(image_path)
