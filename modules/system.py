@@ -162,11 +162,12 @@ def find_unsafe_shell_char(path):
     return None
 
 
-def opensfm_can_open(path):
+def compiled_tools_can_open(path):
     """
-    Return False if the C++ code of OpenSfM cannot open path. It opens files
-    with the code page of the Windows system but gets their paths in UTF-8, so
-    it loses a letter outside ASCII unless that code page is UTF-8 (65001).
+    Return False if the C++ code of OpenSfM, OpenMVS and texrecon cannot open
+    path. It opens files with the code page of the Windows system but gets
+    their paths in UTF-8, so it loses a letter outside ASCII unless that code
+    page is UTF-8 (65001).
     """
     if sys.platform != 'win32' or path.isascii():
         return True
@@ -185,7 +186,7 @@ def check_project_path(path):
             "Cannot use project path %s: it holds '%s', which the shell changes. "
             "Move or rename the project folder and try again." % (full_path, ch)
         )
-    if not opensfm_can_open(full_path):
+    if not compiled_tools_can_open(full_path):
         raise ExitException(
             "Cannot use project path %s: it holds '%s', and OpenSfM opens only plain letters in a path on this Windows system. "
             "Use a project folder whose whole path has only plain letters (a to z, no accents), digits and "
