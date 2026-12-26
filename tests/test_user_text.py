@@ -5,6 +5,7 @@ program that writes down the arguments it got.
 """
 import argparse
 import contextlib
+import ctypes
 import io
 import json
 import os
@@ -314,6 +315,77 @@ class TestProjectPath(unittest.TestCase):
                     self.assertIn(project, res.stdout)
                     self.assertIn("'%s'" % ch, res.stdout)
                     self.assertEqual(self.snapshot(project), before)
+
+    def windows_with_code_page(self, code_page):
+        """Let modules.system see a Windows system with this code page."""
+        windll = mock.Mock()
+        windll.kernel32.GetACP.return_value = code_page
+        for patch in (mock.patch.object(sys, "platform", "win32"),
+                      mock.patch.object(ctypes, "windll", windll, create=True)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_project_path_outside_ascii_stops_on_windows(self):
+        self.windows_with_code_page(1252)
+        for path, ch in (
+            ("/jobs/café/proj", "é"),
+            ("/jobs/plain/projé", "é"),
+            ("/jobs/日本/proj/submodels/submodel_0000/opensfm", "日"),
+        ):
+            with self.subTest(path=path):
+                with self.assertRaises(system.ExitException) as raised:
+                    system.check_project_path(path)
+                self.assertIn(os.path.abspath(path), str(raised.exception))
+                self.assertIn("'%s'" % ch, str(raised.exception))
+
+    @unittest.skipIf(sys.platform == "win32", "stands in for Windows on POSIX")
+    def test_relative_project_path_counts_its_parent_folders_on_windows(self):
+        self.windows_with_code_page(1252)
+        with mock.patch.object(os, "getcwd", return_value="/jobs/café"):
+            with self.assertRaises(system.ExitException) as raised:
+                system.check_project_path("proj")
+        self.assertIn("/jobs/café/proj", str(raised.exception))
+
+    def test_plain_project_path_passes_on_windows(self):
+        self.windows_with_code_page(1252)
+        system.check_project_path("/jobs/a ' & ; (b) 50% done/proj_1")
+
+    def test_project_path_outside_ascii_passes_where_opensfm_opens_it(self):
+        with mock.patch.object(sys, "platform", "linux"):
+            system.check_project_path("/jobs/café/日本")
+        self.windows_with_code_page(65001)
+        system.check_project_path("/jobs/café/日本")
+
+    @unittest.skipIf(sys.platform == "win32", "stands in for Windows on POSIX")
+    def test_run_stops_before_changing_files_for_project_path_outside_ascii_on_windows(self):
+        # run.py imports its modules as on this system, then sees a Windows with code page 1252
+        start = (
+            "import ctypes, runpy, sys\n"
+            "from unittest import mock\n"
+            "import stages.odm_app\n"
+            "sys.platform = 'win32'\n"
+            "ctypes.windll = mock.Mock()\n"
+            "ctypes.windll.kernel32.GetACP.return_value = 1252\n"
+            "sys.argv[0] = 'run.py'\n"
+            "runpy.run_path('run.py', run_name='__main__')\n"
+        )
+
+        def run(*args):
+            return subprocess.run([sys.executable, "-X", "utf8", "-c", start, *args], cwd=ROOT, encoding="utf-8",
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            project = self.make_project(tmp, "projé")
+            before = self.snapshot(project)
+            res = run("--project-path", tmp, "--rerun-all", "projé")
+            self.assertEqual(res.returncode, 1, res.stdout)
+            self.assertIn("Cannot use project path %s" % project, res.stdout)
+            self.assertEqual(self.snapshot(project), before)
+
+            for option in ("--help", "--version"):
+                with self.subTest(option=option):
+                    res = run("--project-path", tmp, option, "projé")
+                    self.assertEqual(res.returncode, 0, res.stdout)
 
     @unittest.skipIf(sys.platform == "win32", "POSIX paths cannot be created on Windows")
     def test_run_stops_for_relative_path_inside_unsafe_parent(self):
