@@ -28,9 +28,11 @@ def _is_vsi_path(path):
     return path.lower().startswith("/vsi")
 
 
-def _saved_photo_dirs(project_path):
-    """Return the project folder and any local submodel folders inside it."""
+def _saved_photo_dirs(project_path, include_submodels=True):
+    """Return the project folder and optionally any local submodel folders inside it."""
     dirs = [project_path]
+    if not include_submodels:
+        return dirs
     submodels_dir = os.path.join(project_path, "submodels")
     if os.path.isdir(submodels_dir) and not os.path.islink(submodels_dir):
         for name in sorted(os.listdir(submodels_dir)):
@@ -40,8 +42,8 @@ def _saved_photo_dirs(project_path):
     return dirs
 
 
-def _has_invalid_saved_photo(project_path):
-    """Return True if a saved photo list names a photo the engine leaves out."""
+def _has_invalid_saved_photo(project_path, skip_project_db=False, skip_project_list=False, skip_submodels=False):
+    """Return True if a saved photo list that this run keeps names a photo the engine leaves out."""
     invalid = False
 
     def check(base_dir, entry):
@@ -57,25 +59,32 @@ def _has_invalid_saved_photo(project_path):
             log.WARNING("%s will not be used: it is not a file" % os.path.basename(entry))
             invalid = True
 
-    for target in _saved_photo_dirs(project_path):
-        db_path = os.path.join(target, "images.json")
-        if os.path.isfile(db_path):
-            images_dir = os.path.join(target, "images")
-            try:
-                with open(db_path, "r") as f:
-                    entries = json.load(f)
+    for target in _saved_photo_dirs(project_path, include_submodels=not skip_submodels):
+        is_project = target == project_path
+        if not (is_project and skip_project_db):
+            db_path = os.path.join(target, "images.json")
+            if os.path.isfile(db_path):
+                images_dir = os.path.join(target, "images")
+                try:
+                    with open(db_path, "r") as f:
+                        entries = json.load(f)
+                except (OSError, ValueError) as e:
+                    raise system.ExitException("Cannot read saved photo list %s: %s" % (db_path, str(e)))
                 if isinstance(entries, list):
                     for entry in entries:
                         if isinstance(entry, dict) and isinstance(entry.get("filename"), str):
                             check(images_dir, entry["filename"])
-            except (OSError, ValueError):
-                pass
 
-        opensfm_dir = os.path.join(target, "opensfm")
-        list_path = os.path.join(opensfm_dir, "image_list.txt")
-        if os.path.isfile(list_path):
-            with open(list_path, "r") as f:
-                for line in f.read().splitlines():
+        if not (is_project and skip_project_list):
+            opensfm_dir = os.path.join(target, "opensfm")
+            list_path = os.path.join(opensfm_dir, "image_list.txt")
+            if os.path.isfile(list_path):
+                try:
+                    with open(list_path, "r") as f:
+                        lines = f.read().splitlines()
+                except (OSError, ValueError) as e:
+                    raise system.ExitException("Cannot read saved photo list %s: %s" % (list_path, str(e)))
+                for line in lines:
                     if line:
                         check(opensfm_dir, line)
 
@@ -456,16 +465,57 @@ class ODMApp:
         for path in find_earlier_run_outputs(self.args, outputs):
             log.WARNING("%s is left from an earlier run and was not made with these options." % path)
 
+    def _saved_photo_lists_to_skip(self):
+        """Return (skip_project_db, skip_project_list, skip_submodels) for lists replaced before read."""
+        stage_names = [s.name for s in self.stages]
+        stages_by_name = {s.name: s for s in self.stages}
+        last = self.args.rerun or self.args.end_with
+        end_index = stage_names.index(last) if last in stage_names else len(stage_names) - 1
+
+        def will_rerun(name):
+            return stage_names.index(name) <= end_index and stages_by_name[name].rerun()
+
+        # dataset.process() and dataset.discard() replace images.json before reading it.
+        skip_project_db = will_rerun("dataset") or "dataset" in self.journal.stale
+
+        # split.process() and split.discard() (before the submodels step) delete submodels/.
+        split_stale_before_submodels = "split" in self.journal.stale and not self.journal.has_step("submodels")
+        skip_submodels = will_rerun("split") or split_stale_before_submodels
+
+        # A split parent skips the opensfm stage in merge, so only split replaces its list.
+        # On a standalone project or submodel, rerunning opensfm replaces opensfm/image_list.txt.
+        split_owns_opensfm = (
+            self.journal.has_step("submodels")
+            or os.path.isfile(os.path.join(self.project_path, "opensfm", "split_done.txt"))
+        )
+        is_split_parent = split_owns_opensfm or os.path.isdir(os.path.join(self.project_path, "submodels"))
+        keeps_list = (
+            self.journal.has_step("reconstruction")
+            or "image_list.txt" in (self.journal.split_input or [])
+        )
+        discard_replaces_list = not keeps_list and (
+            split_stale_before_submodels
+            or ("opensfm" in self.journal.stale and not split_owns_opensfm)
+        )
+        skip_project_list = (
+            will_rerun("split")
+            or (will_rerun("opensfm") and not is_split_parent)
+            or discard_replaces_list
+        )
+        return skip_project_db, skip_project_list, skip_submodels
+
     def execute(self):
         try:
-            if self.journal is not None and _has_invalid_saved_photo(self.project_path):
-                split_input = self.journal.split_input or OSFMContext(os.path.join(self.project_path, "opensfm")).split_input()
-                if split_input is not None:
-                    raise system.ExitException(
-                        "A saved photo list in this submodel names a photo that will not be used. "
-                        "Run the parent job again to rebuild the submodels."
-                    )
-                self.journal.invalidate(None)
+            if self.journal is not None:
+                skip_db, skip_list, skip_submodels = self._saved_photo_lists_to_skip()
+                if _has_invalid_saved_photo(self.project_path, skip_db, skip_list, skip_submodels):
+                    split_input = self.journal.split_input or OSFMContext(os.path.join(self.project_path, "opensfm")).split_input()
+                    if split_input is not None:
+                        raise system.ExitException(
+                            "A saved photo list in this submodel names a photo that will not be used. "
+                            "Run the parent job again to rebuild the submodels."
+                        )
+                    self.journal.invalidate(None)
             self.take_over_finished_submodel()
             self.discard_stale()
             outputs = {}
