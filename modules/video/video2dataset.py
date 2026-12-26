@@ -1,6 +1,7 @@
 import contextlib
 import datetime
 from fractions import Fraction
+import hashlib
 import io
 from math import ceil, floor
 import time
@@ -30,6 +31,29 @@ ISO_BMFF_BOX_TYPES = (
     b"pnot", b"styp", b"uuid", b"pdin", b"meta", b"udta",
 )
 MPEGTS_SYNC_BYTE = 0x47
+FFMPEG_DOWNLOADS = {
+    ("7.0.2", "amd64"): (
+        "https://github.com/pierotofy/photogrammetry-tools/releases/download/v1.0.0/ffmpeg-7.0.2-amd64.zip",
+        "113f72a7677632daacdb23ccb4e5fda323050c8e6806c90ee00fc5ff7081747e",
+    ),
+    ("7.0.2", "arm64"): (
+        "https://github.com/pierotofy/photogrammetry-tools/releases/download/v1.0.0/ffmpeg-7.0.2-arm64.zip",
+        "146d65b5d392e1a73e9358674e5a33a551ec544706beab2a83d19ba897398f52",
+    ),
+    ("7.0.2", "win64"): (
+        "https://github.com/pierotofy/photogrammetry-tools/releases/download/v1.0.0/ffmpeg-7.0.2-win64.zip",
+        "8e2a915029d36df6eb8dd68ac74ef919785af218ee2b218e3c0c86147a3bb84b",
+    ),
+}
+
+
+def _sha256_file(path):
+    """Compute the hex SHA-256 digest of a file in chunks."""
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def check_video_container(file_path):
@@ -496,49 +520,61 @@ def get_ffmpeg(version = '7.0.2'):
     
     if not os.path.isdir(base_dir):
         os.makedirs(base_dir, exist_ok=True)
-    
-    machine = platform.machine().lower()
-    url = f"https://github.com/pierotofy/photogrammetry-tools/releases/download/v1.0.0/ffmpeg-{version}-amd64.zip"
-    
-    if "arm" in machine:
-        url = f"https://github.com/pierotofy/photogrammetry-tools/releases/download/v1.0.0/ffmpeg-{version}-arm64.zip"
-
-    if is_windows:
-        url = f"https://github.com/pierotofy/photogrammetry-tools/releases/download/v1.0.0/ffmpeg-{version}-win64.zip"
 
     # Check if we need to download it
     ffmpeg_bin = os.path.join(base_dir, exe_name)
-    if not os.path.isfile(ffmpeg_bin):
-        log.INFO("Downloading ffmpeg from %s ..." % url)
+    if os.path.isfile(ffmpeg_bin):
+        return ffmpeg_bin
 
-        last_update = 0
+    machine = platform.machine().lower()
+    if is_windows:
+        platform_key = "win64"
+    elif "arm" in machine or "aarch64" in machine:
+        platform_key = "arm64"
+    else:
+        platform_key = "amd64"
 
-        def callback(progress):
-            nonlocal last_update
+    entry = FFMPEG_DOWNLOADS.get((version, platform_key))
+    if entry is None:
+        log.WARNING("No pinned FFmpeg download for version %s on %s" % (version, platform_key))
+        return None
+    url, expected_sha256 = entry
 
-            time_has_elapsed = time.time() - last_update >= 2
+    log.INFO("Downloading ffmpeg from %s ..." % url)
 
-            if time_has_elapsed or int(progress) == 100:
-                log.INFO("Downloading: %s%%" % int(progress))
-                last_update = time.time()
+    last_update = 0
 
+    def callback(progress):
+        nonlocal last_update
+
+        time_has_elapsed = time.time() - last_update >= 2
+
+        if time_has_elapsed or int(progress) == 100:
+            log.INFO("Downloading: %s%%" % int(progress))
+            last_update = time.time()
+
+    with tempfile.TemporaryDirectory(prefix="ffmpeg-", dir=base_dir) as tmp_dir:
         try:
-            downloaded_file = download(url, base_dir, progress_callback=callback)
+            downloaded_file = download(url, tmp_dir, progress_callback=callback)
         except Exception as e:
             log.WARNING("Cannot download %s: %s" % (url, str(e)))
+            return None
+
+        actual_sha256 = _sha256_file(downloaded_file)
+        if actual_sha256 != expected_sha256:
+            log.WARNING("SHA-256 mismatch for %s: expected %s, got %s" % (url, expected_sha256, actual_sha256))
             return None
 
         if os.path.basename(downloaded_file).lower().endswith(".zip"):
             log.INFO("Extracting %s ..." % downloaded_file)
             with zipfile.ZipFile(downloaded_file, 'r') as z:
-                z.extractall(base_dir)
-            os.remove(downloaded_file)
-        
-        if not os.path.isfile(ffmpeg_bin):
-            log.WARNING("Cannot find %s (is the URL correct?)" % ffmpeg_bin)
+                z.extractall(tmp_dir)
+
+        tmp_bin = os.path.join(tmp_dir, exe_name)
+        if not os.path.isfile(tmp_bin):
+            log.WARNING("Cannot find %s in downloaded archive" % exe_name)
             return None
-        if not is_windows and not os.access(ffmpeg_bin, os.X_OK):
-            os.chmod(ffmpeg_bin, 0o755)
-        return ffmpeg_bin
-    else:
-        return ffmpeg_bin
+        if not is_windows and not os.access(tmp_bin, os.X_OK):
+            os.chmod(tmp_bin, 0o755)
+        os.replace(tmp_bin, ffmpeg_bin)
+    return ffmpeg_bin

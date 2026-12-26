@@ -1,20 +1,24 @@
 import contextlib
+import hashlib
 import io
 import os
 import tempfile
 import unittest
 from unittest import mock
+import zipfile
 
 import cv2
 import numpy as np
 from PIL import Image
 
 from modules.video.video2dataset import (
+    FFMPEG_DOWNLOADS,
     ISO_BMFF_BOX_TYPES,
     VIDEO_FORMAT_WHITELIST,
     Video2Dataset,
     check_video_container,
     extract_subtitles,
+    get_ffmpeg,
     get_video_info,
     limit_files,
 )
@@ -476,6 +480,116 @@ class TestVideoContainerCheck(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     get_video_info(good)
             self.assertEqual(os.environ.get("OPENCV_FFMPEG_CAPTURE_OPTIONS"), "custom;1")
+
+
+class TestGetFfmpegChecksum(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = tmp.name
+        self.fake_module = os.path.join(self.root, "modules", "video", "video2dataset.py")
+        self.base_dir = os.path.join(self.root, "storage", "binaries")
+
+    def make_zip(self, data, name="ffmpeg"):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr(name, data)
+        return buf.getvalue()
+
+    def test_unpinned_version_returns_none_without_download(self):
+        with mock.patch("modules.video.video2dataset.__file__", self.fake_module), \
+             mock.patch("modules.video.video2dataset.download") as dl, \
+             mock.patch("modules.video.video2dataset.log.WARNING") as warn:
+            result = get_ffmpeg(version="9.9.9")
+        self.assertIsNone(result)
+        dl.assert_not_called()
+        warn.assert_called_once()
+
+    def test_returns_existing_cached_binary_without_download(self):
+        os.makedirs(self.base_dir, exist_ok=True)
+        cached = os.path.join(self.base_dir, "ffmpeg")
+        with open(cached, "wb") as f:
+            f.write(b"cached")
+        with mock.patch("modules.video.video2dataset.__file__", self.fake_module), \
+             mock.patch("modules.video.video2dataset.sys.platform", "linux"), \
+             mock.patch("modules.video.video2dataset.download") as dl:
+            result = get_ffmpeg()
+        self.assertEqual(result, cached)
+        dl.assert_not_called()
+
+    def test_rejects_mismatched_sha256_without_extracting(self):
+        payload = self.make_zip(b"unexpected-binary")
+        actual = hashlib.sha256(payload).hexdigest()
+
+        def fake_download(url, dest, progress_callback=None):
+            part_path = os.path.join(dest, "ffmpeg.zip.part0")
+            with open(part_path, "wb") as f:
+                f.write(b"partial")
+            zip_path = os.path.join(dest, "ffmpeg.zip")
+            with open(zip_path, "wb") as f:
+                f.write(payload)
+            return zip_path
+
+        with mock.patch("modules.video.video2dataset.__file__", self.fake_module), \
+             mock.patch("modules.video.video2dataset.sys.platform", "linux"), \
+             mock.patch("modules.video.video2dataset.platform.machine", return_value="x86_64"), \
+             mock.patch("modules.video.video2dataset.download", side_effect=fake_download), \
+             mock.patch("modules.video.video2dataset.zipfile.ZipFile") as zf, \
+             mock.patch("modules.video.video2dataset.log.WARNING") as warn:
+            result = get_ffmpeg()
+
+        self.assertIsNone(result)
+        zf.assert_not_called()
+        warn.assert_called_once()
+        expected = FFMPEG_DOWNLOADS[("7.0.2", "amd64")][1]
+        self.assertIn(expected, warn.call_args[0][0])
+        self.assertIn(actual, warn.call_args[0][0])
+        self.assertEqual(os.listdir(self.base_dir), [])
+
+    def test_extracts_verified_archive_and_cleans_temp_dir(self):
+        payload = self.make_zip(b"verified-ffmpeg")
+        digest = hashlib.sha256(payload).hexdigest()
+        url = "https://example.com/ffmpeg-7.0.2-amd64.zip"
+
+        def fake_download(dl_url, dest, progress_callback=None):
+            self.assertEqual(dl_url, url)
+            zip_path = os.path.join(dest, "ffmpeg.zip")
+            with open(zip_path, "wb") as f:
+                f.write(payload)
+            return zip_path
+
+        pins = {("7.0.2", "amd64"): (url, digest)}
+        with mock.patch("modules.video.video2dataset.__file__", self.fake_module), \
+             mock.patch("modules.video.video2dataset.sys.platform", "linux"), \
+             mock.patch("modules.video.video2dataset.platform.machine", return_value="x86_64"), \
+             mock.patch.dict(FFMPEG_DOWNLOADS, pins, clear=True), \
+             mock.patch("modules.video.video2dataset.download", side_effect=fake_download):
+            result = get_ffmpeg()
+
+        expected_path = os.path.join(self.base_dir, "ffmpeg")
+        self.assertEqual(result, expected_path)
+        self.assertEqual(os.listdir(self.base_dir), ["ffmpeg"])
+        with open(expected_path, "rb") as f:
+            self.assertEqual(f.read(), b"verified-ffmpeg")
+        if os.name != "nt":
+            self.assertTrue(os.access(expected_path, os.X_OK))
+
+    def test_aarch64_uses_arm64_pin(self):
+        seen_urls = []
+
+        def fake_download(url, dest, progress_callback=None):
+            seen_urls.append(url)
+            raise RuntimeError("stop")
+
+        with mock.patch("modules.video.video2dataset.__file__", self.fake_module), \
+             mock.patch("modules.video.video2dataset.sys.platform", "linux"), \
+             mock.patch("modules.video.video2dataset.platform.machine", return_value="aarch64"), \
+             mock.patch("modules.video.video2dataset.download", side_effect=fake_download), \
+             mock.patch("modules.video.video2dataset.log.WARNING"):
+            result = get_ffmpeg()
+
+        self.assertIsNone(result)
+        self.assertEqual(seen_urls, [FFMPEG_DOWNLOADS[("7.0.2", "arm64")][0]])
 
 
 if __name__ == "__main__":
