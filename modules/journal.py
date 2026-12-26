@@ -61,6 +61,11 @@ def remove_all(root, patterns):
             remove(path)
 
 
+def exists_any(root, patterns):
+    """Does anything below root match one of the glob patterns?"""
+    return any(glob.glob(os.path.join(glob.escape(root), pattern)) for pattern in patterns)
+
+
 def fingerprint(root):
     """Hash of the name, size and time of every file of a project"""
     entries = []
@@ -180,6 +185,11 @@ class RunJournal:
         # A rerun of opensfm deletes its folder with all that is in it
         state["split_input"] = None if "opensfm" in rerun else split_input
         self.state = state
+        self._save()
+
+    def take_as_finished(self, stages):
+        """Record stages that an earlier run finished, for a project without a journal"""
+        self.state["finished"] = self._ordered(set(self.state["finished"]) | set(stages))
         self._save()
 
     def invalidate(self, split_input):

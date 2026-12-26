@@ -638,6 +638,9 @@ class ODM_Photo:
             if self.gps_z_stddev is not None:
                 self.gps_z_stddev *= 2.0
 
+            if self.is_full_panorama(merged_xtags):
+                self.camera_projection = 'spherical'
+
             if self.camera_make.lower() in ['dji', 'hasselblad']:
                 self.read_gimbal_angles(merged_xtags)
             elif not self.has_ypr():
@@ -674,6 +677,23 @@ class ODM_Photo:
         self.compute_focal(tags, merged_xtags)
         self.drop_position_without_fix()
         self.compute_opk()
+
+    def is_full_panorama(self, xtags):
+        """
+        True when the GPano tags name an equirectangular image of the whole sphere.
+
+        The camera model of a panorama needs all 360 by 180 degrees, so a
+        panorama of a part of the sphere is none, and neither is a cropped
+        image that kept the tags: only the whole sphere is twice as wide as high.
+        """
+        if str(self.get_xmp_tag(xtags, 'GPano:ProjectionType')).lower() != 'equirectangular':
+            return False
+        for side in ('Width', 'Height'):
+            covered = self.get_xmp_tag(xtags, 'GPano:CroppedAreaImage%sPixels' % side)
+            full = self.get_xmp_tag(xtags, 'GPano:FullPano%sPixels' % side)
+            if covered != full:
+                return False
+        return abs(self.width - 2 * self.height) <= 2
 
     def read_gimbal_angles(self, xtags):
         """

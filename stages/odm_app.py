@@ -147,6 +147,27 @@ class ODMApp:
             .connect(report) \
             .connect(postprocess)
                 
+    def take_over_finished_submodel(self):
+        """
+        A submodel that ended well has no journal. After a stop before the
+        split job recorded that end, the submodel starts again, and
+        --optimize-disk-space has deleted what its stages from opensfm to
+        odm_georeferencing pass on.
+        """
+        opensfm = next(s for s in self.stages if s.name == "opensfm")
+        octx = OSFMContext(opensfm.path("opensfm"))
+        if self.journal is None or self.journal.split_input is None or self.journal.previous is not None or \
+           not io.file_exists(opensfm.path("options.json")) or io.file_exists(octx.path("tracks.csv")):
+            return
+
+        finished = []
+        stage = opensfm
+        while stage.name != "odm_dem":
+            if stage.name not in self.journal.stale and not stage.rerun() and (stage is opensfm or stage.has_results()):
+                finished.append(stage.name)
+            stage = stage.next_stage
+        self.journal.take_as_finished(finished)
+
     def discard_stale(self):
         """
         Deletes what the last run left unfinished, and everything made from it
@@ -170,6 +191,7 @@ class ODMApp:
                         "Run the parent job again to rebuild the submodels."
                     )
                 self.journal.invalidate(None)
+            self.take_over_finished_submodel()
             self.discard_stale()
             self.first_stage.run()
             log.logger.log_json_success()
