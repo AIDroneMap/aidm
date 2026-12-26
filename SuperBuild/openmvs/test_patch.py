@@ -13,6 +13,7 @@ RECIPE = Path(__file__).resolve().parents[1] / "cmake/External-OpenMVS.cmake"
 WIDTH_PATCH = Path(__file__).resolve().parents[2] / "docker/patch_openmvs.py"
 EQUIVALENCE_TEST = Path(__file__).resolve().parent / "WeightedPatchTest.cpp"
 HEADER = Path(__file__).resolve().parent / "WeightedPatch.h"
+TESTS_CMAKE = Path(__file__).resolve().parent / "Tests.cmake"
 
 
 @unittest.skipUnless(PATCH.exists() and shutil.which("cmake"),
@@ -87,6 +88,14 @@ class TestOpenMVSPatchStep(unittest.TestCase):
         self.assertNotEqual(weighted, -1, "weighted patch kernel is missing")
         self.assertTrue(width < chained < weighted,
                         "the weighted patch must be a second COMMAND of the patch step")
+
+    def test_patch_step_and_build_take_trws_and_ibfs_out(self):
+        step = " ".join(self.patch_step().split())
+        self.assertIn('COMMAND "${PYTHON_EXE_PATH}" '
+                      '"${SB_ROOT_DIR}/../docker/remove_openmvs_parts.py" "<SOURCE_DIR>"', step)
+        checks = " ".join(TESTS_CMAKE.read_text().split())
+        self.assertIn('docker/remove_openmvs_parts.py" --check "${OpenMVS_SOURCE_DIR}"', checks)
+        self.assertIn("add_custom_target(aidm-removed-parts-check ALL", checks)
 
 
 GCC = shutil.which("g++") or shutil.which("c++")
