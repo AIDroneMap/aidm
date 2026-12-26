@@ -193,6 +193,17 @@ def opensfm_reconstruction_flight_height(reconstruction_json, use_all_shots=Fals
 
     return flight_height
 
+def opensfm_reconstruction_height_percentile(reconstruction_json, percentile):
+    """Compute a percentile of the heights of the sparse points.
+
+    Reads the OpenSfM reconstruction JSON, which must hold points, and returns
+    the height in the vertical frame of the reconstruction.
+    """
+    with open(reconstruction_json) as f:
+        data = json.load(f)
+
+    return float(np.percentile([p['coordinates'][2] for p in data[0]['points'].values()], percentile))
+
 
 def calculate_gsd(sensor_width, flight_height, focal_length, image_width):
     """

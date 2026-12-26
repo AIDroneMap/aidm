@@ -339,6 +339,11 @@ class ODM_GeoRef(object):
     
     def utm_offset(self):
         return (self.utm_east_offset, self.utm_north_offset)
+
+    def is_in_meters(self):
+        """Is the coordinate system projected, with every axis in meters? False when that cannot be told"""
+        axes = self.srs.axis_info
+        return self.srs.is_projected and len(axes) >= 2 and all(a.unit_conversion_factor == 1 for a in axes)
     
 class ODM_Tree(object):
     def __init__(self, root_path, gcp_file = None, geo_file = None, align_file = None):
