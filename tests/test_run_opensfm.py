@@ -380,7 +380,7 @@ class TestRunOpenSfM(unittest.TestCase):
         self.assertEqual(recorded["child"], "1")
         self.assertEqual(recorded["argv"], ["--name", "café.jpg"])
 
-        # When UTF-8 mode is already on, run.py leaves PYTHONUTF8 untouched.
+        # When UTF-8 mode is already on, run.py still sets PYTHONUTF8=1 for child processes.
         c_env = {k: v for k, v in os.environ.items() if k != "PYTHONUTF8"}
         c_env.update(LC_ALL="C")
         result = subprocess.run([sys.executable, run_py, "--name", "plain"], env=c_env)
@@ -388,8 +388,19 @@ class TestRunOpenSfM(unittest.TestCase):
         with open(out_file, encoding="utf-8") as f:
             recorded = json.load(f)
         self.assertEqual(recorded["utf8_mode"], 1)
-        self.assertIsNone(recorded["pythonutf8"])
+        self.assertEqual(recorded["pythonutf8"], "1")
+        self.assertEqual(recorded["child"], "1")
         self.assertEqual(recorded["argv"], ["--name", "plain"])
+
+        # With -X utf8 and PYTHONUTF8=0, child processes must still inherit PYTHONUTF8=1.
+        result = subprocess.run([sys.executable, "-X", "utf8", run_py, "--name", "flag"], env=non_utf8_env)
+        self.assertEqual(result.returncode, 7)
+        with open(out_file, encoding="utf-8") as f:
+            recorded = json.load(f)
+        self.assertEqual(recorded["utf8_mode"], 1)
+        self.assertEqual(recorded["pythonutf8"], "1")
+        self.assertEqual(recorded["child"], "1")
+        self.assertEqual(recorded["argv"], ["--name", "flag"])
 
     def test_run_py_reads_utf8_image_list_without_utf8_env(self):
         import json
