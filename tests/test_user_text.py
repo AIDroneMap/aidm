@@ -94,16 +94,19 @@ print(json.dumps([tags]))
 
     def test_video_name_reaches_ffmpeg(self):
         ffmpeg = self.stand_in("ffmpeg", """
-with open(sys.argv[7], "w") as f:
+with open(sys.argv[9], "w") as f:
     f.write("subtitles")
 """)
         video = os.path.join(self.root, TEXT + ".mp4")
+        with open(video, "wb") as f:
+            f.write(b"\x00\x00\x00\x18ftypmp42")
 
         with mock.patch.object(video2dataset, "get_ffmpeg", return_value=ffmpeg):
             video2dataset.extract_subtitles(video)
 
         srt = os.path.join(self.root, TEXT + ".srt")
-        self.assertEqual(self.argv(), ["-i", video, "-map", "0:s:0", "-f", "srt", srt + ".tmp",
+        self.assertEqual(self.argv(), ["-format_whitelist", "mov,mp4,m4a,3gp,3g2,mj2,mpegts",
+                                       "-i", video, "-map", "0:s:0", "-f", "srt", srt + ".tmp",
                                        "-y", "-hide_banner", "-loglevel", "panic"])
         self.assertTrue(os.path.isfile(srt))
 

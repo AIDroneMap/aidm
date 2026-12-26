@@ -1,3 +1,4 @@
+import contextlib
 import datetime
 from fractions import Fraction
 import io
@@ -19,6 +20,56 @@ from modules import log
 from modules.net import download
 from modules.video.srtparser import SrtFileParser
 from modules.video.gpxparser import GpxFileParser, get_video_start_time
+
+VIDEO_FORMAT_WHITELIST = "mov,mp4,m4a,3gp,3g2,mj2,mpegts"
+ISO_BMFF_EXTENSIONS = (".mp4", ".mov", ".lrv")
+# Top-level boxes recognized for ISO BMFF and QuickTime containers, including
+# standard media/padding boxes and camera/fragmented variants.
+ISO_BMFF_BOX_TYPES = (
+    b"ftyp", b"moov", b"mdat", b"free", b"wide", b"skip",
+    b"pnot", b"styp", b"uuid", b"pdin", b"meta", b"udta",
+)
+MPEGTS_SYNC_BYTE = 0x47
+
+
+def check_video_container(file_path):
+    """Return True when file_path starts with a header matching its video extension."""
+    ext = os.path.splitext(file_path)[1].lower()
+    try:
+        if ext in ISO_BMFF_EXTENSIONS:
+            with open(file_path, "rb") as f:
+                header = f.read(8)
+            return len(header) == 8 and header[4:8] in ISO_BMFF_BOX_TYPES
+        if ext == ".ts":
+            with open(file_path, "rb") as f:
+                header = f.read(409)
+            if len(header) >= 189 and header[0] == MPEGTS_SYNC_BYTE and header[188] == MPEGTS_SYNC_BYTE:
+                return True
+            # 192-byte M2TS/BDAV packets prepend a 4-byte timestamp before each 0x47 sync byte.
+            if len(header) >= 389 and header[4] == header[196] == header[388] == MPEGTS_SYNC_BYTE:
+                return True
+            # 204-byte packets append 16 FEC bytes after each 188-byte packet.
+            if len(header) >= 409 and header[0] == header[204] == header[408] == MPEGTS_SYNC_BYTE:
+                return True
+            return False
+    except OSError:
+        return False
+    return False
+
+
+@contextlib.contextmanager
+def _opencv_capture_options():
+    """Set OPENCV_FFMPEG_CAPTURE_OPTIONS to the supported video demuxers and restore it after."""
+    key = "OPENCV_FFMPEG_CAPTURE_OPTIONS"
+    previous = os.environ.get(key)
+    os.environ[key] = "format_whitelist;" + VIDEO_FORMAT_WHITELIST
+    try:
+        yield
+    finally:
+        if previous is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = previous
 
 class Video2Dataset:
     def __init__(self, input, output, max_dimension=None, limit=None, use_loc_parsers=True):
@@ -65,6 +116,10 @@ class Video2Dataset:
             # get file name
             file_name = os.path.basename(input_file)
             log.INFO("Processing video: {}".format(input_file))
+
+            if not check_video_container(input_file):
+                log.WARNING("Skipping %s: file header does not match its container" % input_file)
+                continue
 
             # get video info
             video_info = get_video_info(input_file)
@@ -119,10 +174,11 @@ class Video2Dataset:
             
 
             # open video file
-            cap = cv2.VideoCapture(input_file)
+            with _opencv_capture_options():
+                cap = cv2.VideoCapture(input_file)
             if (not cap.isOpened()):
                 log.INFO("Error opening video stream or file")
-                return
+                continue
 
             self.frames_memory = []
             frame_index = 0
@@ -322,8 +378,11 @@ class Video2Dataset:
 
 
 def get_video_info(input_file):
+    if not check_video_container(input_file):
+        raise ValueError("File header does not match video container: %s" % input_file)
 
-    video = cv2.VideoCapture(input_file)
+    with _opencv_capture_options():
+        video = cv2.VideoCapture(input_file)
     basename = os.path.splitext(os.path.basename(input_file))[0]
 
     total_frames = int(video.get(cv2.CAP_PROP_FRAME_COUNT))
@@ -404,6 +463,10 @@ def extract_subtitles(video_file, overwrite=False):
     if os.path.isfile(srt_file) and not overwrite:
         return
 
+    if not check_video_container(video_file):
+        log.WARNING("Skipping subtitle extraction for %s: file header does not match its container" % os.path.basename(video_file))
+        return
+
     ffmpeg_bin = get_ffmpeg()
     if ffmpeg_bin is None:
         log.WARNING("Cannot extract subtitles, no ffmpeg")
@@ -411,7 +474,8 @@ def extract_subtitles(video_file, overwrite=False):
 
     try:
         # A partial file would be taken as subtitles that the user provided
-        system.run([ffmpeg_bin, "-i", video_file, "-map", "0:s:0", "-f", "srt", srt_file + ".tmp", "-y", "-hide_banner", "-loglevel", "panic"])
+        system.run([ffmpeg_bin, "-format_whitelist", VIDEO_FORMAT_WHITELIST, "-i", video_file,
+                    "-map", "0:s:0", "-f", "srt", srt_file + ".tmp", "-y", "-hide_banner", "-loglevel", "panic"])
         os.replace(srt_file + ".tmp", srt_file)
     except:
         log.INFO(f"No subtitles found in {os.path.basename(video_file)}")
