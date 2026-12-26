@@ -73,13 +73,17 @@ def compute_alignment_matrix(input_laz, align_file, stats_dir):
     repr_func = None
 
     if ext.lower() in [".tif"]:
-        align_crs = get_raster_crs(align_file)
-        if align_crs == "None":
+        with rasterio.open(align_file, 'r', driver='GTiff') as f:
+            align_crs_obj = f.crs
+            align_transform = f.transform
+            align_gcps = f.gcps
+            align_rpcs = f.rpcs
+        if align_crs_obj is None or (align_transform.is_identity and not align_gcps[0] and align_rpcs is None):
             raise ValueError(
-                "Alignment raster %s has no position of its own. "
-                "Sidecar files such as .tfw or .aux.xml are not read; store the CRS and transform in the GeoTIFF."
+                "Alignment raster %s has no position of its own or in a .tfw or .aux.xml file beside it."
                 % align_file
             )
+        align_crs = str(align_crs_obj)
         repr_func = reproject_raster
     elif ext.lower() in [".las", ".laz"]:
         align_crs = get_point_cloud_crs(align_file)
@@ -96,21 +100,28 @@ def compute_alignment_matrix(input_laz, align_file, stats_dir):
             source_align_file = align_file
             temp_dir = tempfile.mkdtemp(prefix="aidm-align-", dir=stats_dir)
             align_file = without_overview_file(source_align_file, temp_dir)
+            # Keep CRS and transform from sidecar .tfw or .aux.xml files by writing them onto the copy
             with rasterio.open(align_file, 'r', driver='GTiff') as f:
-                if f.crs is None or (f.transform.is_identity and not f.gcps[0] and f.rpcs is None):
-                    raise ValueError(
-                        "Alignment raster %s has no position of its own. "
-                        "Sidecar files such as .tfw or .aux.xml are not read; store the CRS and transform in the GeoTIFF."
-                        % source_align_file
-                    )
-                align_crs = str(f.crs)
+                copy_crs = f.crs
+                copy_transform = f.transform
+            need_crs = copy_crs is None and align_crs_obj is not None
+            need_transform = copy_transform.is_identity and not align_transform.is_identity
+            if need_crs or need_transform:
+                with rasterio.open(align_file, 'r+', driver='GTiff') as f:
+                    if need_crs:
+                        f.crs = align_crs_obj
+                        copy_crs = align_crs_obj
+                    if need_transform:
+                        f.transform = align_transform
+            align_crs = str(copy_crs)
 
         log.INFO("Align CRS: %s" % align_crs)
         if input_crs != align_crs:
             # Reprojection needed
             log.INFO("Reprojecting %s to %s" % (align_file, input_crs))
             align_file = repr_func(align_file, input_crs)
-            to_delete.append(align_file)
+            if temp_dir is None:
+                to_delete.append(align_file)
 
         conf = dataclasses.asdict(codem.CodemRunConfig(align_file, input_laz, OUTPUT_DIR=stats_dir))
         fnd_obj, aoi_obj = codem.preprocess(conf)

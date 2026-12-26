@@ -165,6 +165,13 @@ class TestRasters(unittest.TestCase):
             captured["file"] = conf["FND_FILE"]
             captured["dir"] = os.path.dirname(conf["FND_FILE"])
             captured["entries"] = sorted(os.listdir(captured["dir"]))
+            with rasterio.open(conf["FND_FILE"], "r", driver="GTiff") as src:
+                captured["crs"] = src.crs.to_epsg() if src.crs is not None else None
+                captured["transform"] = src.transform
+                captured["nodata"] = src.nodata
+                captured["tags"] = src.tags(1)
+                captured["data"] = src.read(1)
+                captured["smaller"] = src.read(1, out_shape=(4, 4))
             if fail is not None:
                 raise fail
             fnd = mock.Mock()
@@ -193,28 +200,61 @@ class TestRasters(unittest.TestCase):
         laz = os.path.join(self.root, "input.laz")
         self._write_laz(laz, "EPSG:32632")
         stats = os.path.join(self.root, "stats")
+        pixels = np.arange(64, dtype=np.float32).reshape(1, 8, 8)
+        expected_transform = from_origin(500000, 5000000, 1, 1)
 
-        def write_geo(name, crs="EPSG:32632", transform=from_origin(500000, 5000000, 1, 1)):
+        def write_geo(name, crs="EPSG:32632", transform=expected_transform, nodata=None):
             path = os.path.join(self.root, name)
             kw = dict(driver="GTiff", width=8, height=8, count=1, dtype="float32")
             if crs is not None:
                 kw["crs"] = crs
             if transform is not None:
                 kw["transform"] = transform
+            if nodata is not None:
+                kw["nodata"] = nodata
             with rasterio.open(path, "w", **kw) as dst:
-                dst.write(np.ones((1, 8, 8), dtype=np.float32))
+                dst.write(pixels)
             return path
 
-        # Same CRS: isolated copy inside stats dir, cleaned up after return
-        same = write_geo("same.tif", crs="EPSG:32632")
-        with open(same + ".aux.xml", "w", encoding="utf-8") as f:
-            f.write("<PAMDataset/>")
+        def write_sidecar_aux(path, srs=None, geotransform=None):
+            parts = []
+            if srs is not None:
+                parts.append(f"<SRS>{srs}</SRS>")
+            if geotransform is not None:
+                parts.append(f"<GeoTransform>{geotransform}</GeoTransform>")
+            parts.append(
+                "<PAMRasterBand band=\"1\">"
+                "<NoDataValue>42</NoDataValue>"
+                "<Metadata>"
+                "<MDI key=\"STATISTICS_MINIMUM\">-999</MDI>"
+                "<MDI key=\"STATISTICS_MAXIMUM\">999</MDI>"
+                "<MDI key=\"STATISTICS_MEAN\">500</MDI>"
+                "<MDI key=\"STATISTICS_STDDEV\">123</MDI>"
+                "</Metadata>"
+                "</PAMRasterBand>"
+            )
+            with open(path + ".aux.xml", "w", encoding="utf-8") as f:
+                f.write("<PAMDataset>" + "".join(parts) + "</PAMDataset>")
+
+        def write_sidecar_ovr(path):
+            with rasterio.open(path + ".ovr", "w", driver="GTiff", width=4, height=4, count=1,
+                               dtype="float32") as dst:
+                dst.write(np.full((1, 4, 4), 9999, dtype=np.float32))
+
+        # Same CRS with sidecar .ovr and .aux.xml: pixels, overviews, nodata and stats stay ignored
+        same = write_geo("same.tif", crs="EPSG:32632", nodata=-1)
+        write_sidecar_aux(same)
+        write_sidecar_ovr(same)
         captured = {}
         with mock.patch.object(align, "codem", self._fake_codem(captured)):
             matrix = align.compute_alignment_matrix(laz, same, stats)
         np.testing.assert_array_equal(matrix, np.eye(4))
         self.assertEqual(os.path.dirname(captured["dir"]), stats)
         self.assertEqual(captured["entries"], ["align.tif"])
+        self.assertEqual(captured["nodata"], -1)
+        self.assertFalse(any(k.startswith("STATISTICS_") for k in captured["tags"]))
+        np.testing.assert_array_equal(captured["data"], pixels[0])
+        self.assertFalse((captured["smaller"] == 9999).any())
         self.assertFalse(os.path.exists(captured["dir"]))
 
         # Different CRS: reprojected file is written into the same isolated dir, cleaned up after return
@@ -228,30 +268,72 @@ class TestRasters(unittest.TestCase):
         self.assertEqual(os.path.basename(captured["file"]), "align_reprojected_tmp.tif")
         self.assertFalse(os.path.exists(captured["dir"]))
 
-        # Error from CODEM: isolated dir is still removed
+        # Error from CODEM: temp dir cleanup owns both raster files (no direct os.unlink before rmtree)
+        stats_err = os.path.join(self.root, "stats_err")
         captured = {}
-        with mock.patch.object(align, "codem", self._fake_codem(captured, fail=RuntimeError("boom"))):
+        real_rmtree = align.shutil.rmtree
+        real_unlink = align.os.unlink
+        in_rmtree = [False]
+
+        def tracked_rmtree(path, *args, **kwargs):
+            in_rmtree[0] = True
+            try:
+                return real_rmtree(path, *args, **kwargs)
+            finally:
+                in_rmtree[0] = False
+
+        def guard_unlink(path, *args, **kwargs):
+            if not in_rmtree[0]:
+                raise OSError("direct unlink of %s" % path)
+            return real_unlink(path, *args, **kwargs)
+
+        with mock.patch.object(align, "codem", self._fake_codem(captured, fail=RuntimeError("boom"))), \
+                mock.patch.object(align.shutil, "rmtree", side_effect=tracked_rmtree), \
+                mock.patch.object(align.os, "unlink", side_effect=guard_unlink):
             with self.assertRaisesRegex(RuntimeError, "boom"):
-                align.compute_alignment_matrix(laz, same, stats)
+                align.compute_alignment_matrix(laz, reproj, stats_err)
         self.assertFalse(os.path.exists(captured["dir"]))
 
-        # Position only in .aux.xml or .tfw or missing: stops with a clear message and leaves no temp dir
-        aux_only = write_geo("aux_only.tif", crs=None, transform=None)
-        with open(aux_only + ".aux.xml", "w", encoding="utf-8") as f:
-            f.write("<PAMDataset><SRS>EPSG:32632</SRS><GeoTransform>500000, 1, 0, 5000000, 0, -1</GeoTransform></PAMDataset>")
+        # Sidecar position (.tfw, .aux.xml, or both) is written onto the copy; other sidecar data is ignored
         tfw_only = write_geo("tfw_only.tif", crs="EPSG:32632", transform=None)
         with open(os.path.join(self.root, "tfw_only.tfw"), "w", encoding="utf-8") as f:
             f.write("1.0\n0.0\n0.0\n-1.0\n500000.5\n4999999.5\n")
-        bare = write_geo("bare.tif", crs=None, transform=None)
+        write_sidecar_aux(tfw_only)
+        write_sidecar_ovr(tfw_only)
 
-        for sidecar in (aux_only, tfw_only, bare):
+        aux_only = write_geo("aux_only.tif", crs=None, transform=None)
+        write_sidecar_aux(aux_only, srs="EPSG:32632", geotransform="500000, 1, 0, 5000000, 0, -1")
+        write_sidecar_ovr(aux_only)
+
+        both = write_geo("both.tif", crs=None, transform=None)
+        with open(os.path.join(self.root, "both.tfw"), "w", encoding="utf-8") as f:
+            f.write("1.0\n0.0\n0.0\n-1.0\n500000.5\n4999999.5\n")
+        write_sidecar_aux(both, srs="EPSG:32632")
+        write_sidecar_ovr(both)
+
+        for sidecar in (tfw_only, aux_only, both):
             with self.subTest(sidecar=os.path.basename(sidecar)):
-                fake_codem = self._fake_codem({})
-                with mock.patch.object(align, "codem", fake_codem):
-                    with self.assertRaisesRegex(ValueError, "no position of its own"):
-                        align.compute_alignment_matrix(laz, sidecar, stats)
-                fake_codem.preprocess.assert_not_called()
-                self.assertEqual([n for n in os.listdir(stats) if n.startswith("aidm-align-")], [])
+                captured = {}
+                with mock.patch.object(align, "codem", self._fake_codem(captured)):
+                    matrix = align.compute_alignment_matrix(laz, sidecar, stats)
+                np.testing.assert_array_equal(matrix, np.eye(4))
+                self.assertEqual(captured["entries"], ["align.tif"])
+                self.assertEqual(captured["crs"], 32632)
+                self.assertEqual(captured["transform"], expected_transform)
+                self.assertIsNone(captured["nodata"])
+                self.assertFalse(any(k.startswith("STATISTICS_") for k in captured["tags"]))
+                np.testing.assert_array_equal(captured["data"], pixels[0])
+                self.assertFalse((captured["smaller"] == 9999).any())
+                self.assertFalse(os.path.exists(captured["dir"]))
+
+        # Raster with no position at all fails before copying and leaves no temp dir
+        bare = write_geo("bare.tif", crs=None, transform=None)
+        fake_codem = self._fake_codem({})
+        with mock.patch.object(align, "codem", fake_codem):
+            with self.assertRaisesRegex(ValueError, "no position"):
+                align.compute_alignment_matrix(laz, bare, stats)
+        fake_codem.preprocess.assert_not_called()
+        self.assertEqual([n for n in os.listdir(stats) if n.startswith("aidm-align-")], [])
 
     @unittest.skipIf(sys.platform == "win32", "the stand-in program is a POSIX script")
     def test_opensfm_reads_only_photo_formats(self):
