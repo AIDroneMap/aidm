@@ -145,8 +145,8 @@ class TestPhotoNames(unittest.TestCase):
         import cv2
         import numpy as np
 
-        video = os.path.join(self.tmp, "video.avi")
-        writer = cv2.VideoWriter(video, cv2.VideoWriter_fourcc(*"MJPG"), 10, (64, 48))
+        video = os.path.join(self.tmp, "video.mp4")
+        writer = cv2.VideoWriter(video, cv2.VideoWriter_fourcc(*"mp4v"), 10, (64, 48))
         for i in range(5):
             writer.write(np.full((48, 64, 3), i * 40, dtype=np.uint8))
         writer.release()
@@ -155,6 +155,48 @@ class TestPhotoNames(unittest.TestCase):
         with mock.patch.object(dataset, "extract_subtitles", side_effect=AssertionError("read the video")):
             self.assert_stops(names="Cannot use 1 of the videos: vidéo.mp4")
         self.assertEqual(sorted(os.listdir(self.images)), ["plain.jpg", "vidéo.mp4"])
+
+    def test_unusable_video_names_stop_nothing_until_a_valid_video_is_present(self):
+        import cv2
+        import numpy as np
+
+        self.add("plain.jpg")
+        header = b"\x00\x00\x00\x18ftypisom"
+        unopenable = os.path.join(self.images, "unopenable_é.mp4")
+        zero_fps = os.path.join(self.images, "zerofps_é.mp4")
+        empty = os.path.join(self.images, "empty_é.mp4")
+        for path in (unopenable, zero_fps, empty):
+            with open(path, "wb") as f:
+                f.write(header)
+
+        real_capture = cv2.VideoCapture
+
+        def fake_capture(path):
+            if path in (unopenable, zero_fps, empty):
+                cap = mock.Mock()
+                if path == unopenable:
+                    cap.isOpened.return_value = False
+                elif path == zero_fps:
+                    cap.isOpened.return_value = True
+                    cap.get.side_effect = lambda prop: 5 if prop == cv2.CAP_PROP_FRAME_COUNT else 0.0
+                else:
+                    cap.isOpened.return_value = True
+                    cap.get.side_effect = lambda prop: 0 if prop == cv2.CAP_PROP_FRAME_COUNT else 10.0
+                return cap
+            return real_capture(path)
+
+        with mock.patch("modules.video.video2dataset.cv2.VideoCapture", side_effect=fake_capture), \
+                mock.patch.object(dataset, "extract_subtitles"):
+            self.assertEqual(self.run_stage(), ["plain.jpg"])
+
+            valid = os.path.join(self.tmp, "valid.mp4")
+            writer = cv2.VideoWriter(valid, cv2.VideoWriter_fourcc(*"mp4v"), 10, (64, 48))
+            for i in range(5):
+                writer.write(np.full((48, 64, 3), i * 40, dtype=np.uint8))
+            writer.release()
+            os.rename(valid, os.path.join(self.images, "valid_é.mp4"))
+
+            self.assert_stops("--rerun-all", names="Cannot use 1 of the videos: valid_é.mp4")
 
 
 if __name__ == "__main__":

@@ -20,7 +20,7 @@ from modules import ai
 from modules.skyremoval.skyfilter import SkyFilter
 from modules.bgfilter import BgFilter
 from modules.concurrency import parallel_map, max_workers_for_memory
-from modules.video.video2dataset import Video2Dataset, extract_subtitles, get_video_info
+from modules.video.video2dataset import Video2Dataset, extract_subtitles, video_gives_frames
 
 def save_images_database(photos, database_file):
     with open(database_file, 'w') as f:
@@ -230,7 +230,7 @@ class ODMLoadDatasetStage(types.ODM_Stage):
                 if len(video_files) > 0:
                     # The frames take the name of their video. A video that cannot be read gives none.
                     if opens_photos_by_name(args):
-                        check_names([os.path.basename(f) for f in video_files if get_video_info(f).total_frames > 0], "videos")
+                        check_names([os.path.basename(f) for f in video_files if video_gives_frames(f)], "videos")
 
                     log.INFO("Found video files (%s), extracting frames" % len(video_files))
 
