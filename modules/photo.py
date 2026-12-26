@@ -66,6 +66,14 @@ def normalize_xmp_tags(xtags):
             normalized[name] = value
     return normalized
 
+def rename_autel_tags(xtags):
+    """
+    Return a copy of one XMP block dict with drone-dji in place of the prefix drone.
+
+    Early firmware of the Autel XT705 writes the DJI tags under that prefix.
+    """
+    return {re.sub('^drone:', 'drone-dji:', name): value for name, value in xtags.items()}
+
 # The signature box that opens a JPEG XL container (ISO/IEC 18181-2)
 JXL_SIGNATURE = b'\x00\x00\x00\x0cJXL \r\n\x87\n'
 
@@ -261,9 +269,10 @@ class ODM_Photo:
         self.yaw = None
         self.pitch = None
         self.roll = None
-        # True when the angles are those of a gimbal, as DJI and Skydio drones
-        # write them. The roll then turns the camera around its viewing axis,
-        # clockwise seen from behind it, and leaves the viewing direction as it is
+        # True when the angles are those of a gimbal, as DJI, Autel, Skydio and
+        # Parrot drones write them. The roll then turns the camera around its
+        # viewing axis, clockwise seen from behind it, and leaves the viewing
+        # direction as it is
         self.gimbal_angles = False
         # OPK angles, computed from the camera angles and the position
         self.omega = None
@@ -408,25 +417,8 @@ class ODM_Photo:
                 if 'Image BitsPerSample' in tags:
                     self.bits_per_sample = self.int_value(tags['Image BitsPerSample'])
 
-                if 'EXIF DateTimeOriginal' in tags:
-                    str_time = tags['EXIF DateTimeOriginal'].values
-                    utc_time = datetime.strptime(str_time, "%Y:%m:%d %H:%M:%S")
-                    subsec = 0
-                    if 'EXIF SubSecTime' in tags:
-                        subsec = self.int_value(tags['EXIF SubSecTime'])
-                    negative = 1.0
-                    if subsec < 0:
-                        negative = -1.0
-                        subsec *= -1.0
-                    subsec = float('0.{}'.format(int(subsec)))
-                    subsec *= negative
-                    ms = subsec * 1e3
-                    utc_time += timedelta(milliseconds = ms)
-                    # Ensure utc_time is timezone-aware
-                    if utc_time.tzinfo is None:
-                        utc_time = utc_time.replace(tzinfo=timezone.utc)
-                    self.utc_time = utc_time.timestamp() * 1000.0
-                
+                self.read_capture_time(tags)
+
                 if 'MakerNote SpeedX' in tags and \
                     'MakerNote SpeedY' in tags and \
                     'MakerNote SpeedZ' in tags:
@@ -445,10 +437,13 @@ class ODM_Photo:
             # Extract XMP tags
             f.seek(0)
             xmp = self.get_xmp(f)
+            autel_tags = False
 
             for raw_xtags in xmp:
                 try:
                     xtags = normalize_xmp_tags(raw_xtags)
+                    autel_tags = autel_tags or 'drone:GimbalPitchDegree' in xtags
+                    xtags = rename_autel_tags(xtags)
                     for key, value in xtags.items():
                         if key not in merged_xtags or value is not None:
                             merged_xtags[key] = value
@@ -623,7 +618,8 @@ class ODM_Photo:
                 else:
                     self.set_attr_from_xmp_tag('gps_xy_stddev', merged_xtags, [
                         'Camera:GPSXYAccuracy',
-                        'GPSXYAccuracy'
+                        'GPSXYAccuracy',
+                        'exifEX:GPSHPositioningError' # Skydio X10
                     ], float)
                     self.set_attr_from_xmp_tag('gps_z_stddev', merged_xtags, [
                         'Camera:GPSZAccuracy',
@@ -643,13 +639,16 @@ class ODM_Photo:
 
             if self.camera_make.lower() in ['dji', 'hasselblad']:
                 self.read_gimbal_angles(merged_xtags)
+            elif autel_tags:
+                self.read_gimbal_angles(merged_xtags)
             elif not self.has_ypr():
                 self.read_skydio_angles(merged_xtags)
+                self.read_parrot_angles(merged_xtags)
 
             # Normalize to the conventions of the camera angles in __init__
             if self.has_ypr():
-                # DJI and Skydio pitch: -90 --> nadir camera, 0 --> camera looks at the horizon
-                if self.gimbal_angles or self.camera_make.lower() in ['dji', 'hasselblad']:
+                # DJI, Autel, Skydio and Parrot pitch: -90 --> nadir camera, 0 --> camera looks at the horizon
+                if self.gimbal_angles or autel_tags or self.camera_make.lower() in ['dji', 'hasselblad']:
                     self.pitch = 90 + self.pitch
 
                 # senseFly roll: 10 --> left side of the camera 10 degrees down
@@ -734,7 +733,21 @@ class ODM_Photo:
         if not isinstance(orientation, dict):
             return
         orientation = normalize_xmp_tags(orientation)
-        values = [orientation.get('drone-skydio:' + name) for name in ('Yaw', 'Pitch', 'Roll')]
+        self.set_gimbal_angles([orientation.get('drone-skydio:' + name) for name in ('Yaw', 'Pitch', 'Roll')])
+
+    def read_parrot_angles(self, xtags):
+        """
+        Set yaw, pitch and roll from the camera angles of a Parrot drone.
+
+        They mean the same as the angles of a DJI gimbal. The Drone angles
+        next to them are those of the aircraft and say nothing about the camera.
+        """
+        names = ['drone-parrot:Camera%sDegree' % name for name in ('Yaw', 'Pitch', 'Roll')]
+        if any(name in xtags for name in names):
+            self.set_gimbal_angles([self.get_xmp_tag(xtags, name) for name in names])
+
+    def set_gimbal_angles(self, values):
+        """Set yaw, pitch and roll from tag values with the meaning of DJI gimbal angles, all three or none."""
         try:
             angles = [float(value) for value in values]
         except (TypeError, ValueError):
@@ -986,6 +999,31 @@ class ODM_Photo:
             return None
 
         return camera, np.array(distortion), homography
+
+    def read_capture_time(self, tags):
+        """
+        Set utc_time from the EXIF tags.
+
+        Skydio drones write only the digitized time. A photo that does not
+        name the time zone of its camera counts as taken in UTC.
+        """
+        name = next((n for n in ('Original', 'Digitized') if 'EXIF DateTime' + n in tags), None)
+        if name is None:
+            return
+        utc_time = datetime.strptime(tags['EXIF DateTime' + name].values, "%Y:%m:%d %H:%M:%S").replace(tzinfo=timezone.utc)
+
+        # The digits after the decimal point: "02" is 0.02 seconds
+        subsec = re.match(r'\s*(-?)(\d+)', str(tags['EXIF SubSecTime'].values)) if 'EXIF SubSecTime' in tags else None
+        if subsec:
+            utc_time += timedelta(seconds=float('%s0.%s' % subsec.groups()))
+
+        # Blank when the camera does not know its time zone
+        offset = re.match(r'([+-])(\d\d):(\d\d)', str(tags['EXIF OffsetTime' + name].values)) if 'EXIF OffsetTime' + name in tags else None
+        if offset:
+            sign, hours, minutes = offset.groups()
+            utc_time -= int(sign + '1') * timedelta(hours=int(hours), minutes=int(minutes))
+
+        self.utc_time = utc_time.timestamp() * 1000.0
 
     def get_utc_time(self):
         if self.utc_time:
