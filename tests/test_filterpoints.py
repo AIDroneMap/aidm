@@ -1,8 +1,11 @@
 import json
 import os
+import struct
 import tempfile
 import unittest
 from unittest import mock
+
+from pyproj import CRS
 
 from modules import config
 from modules import gsd
@@ -12,9 +15,10 @@ from stages.odm_filterpoints import ODMFilterPoints
 
 
 class _FakeReconstruction:
-    def __init__(self, georeferenced=True, offset=(500000.0, 5000000.0)):
+    def __init__(self, georeferenced=True, offset=(500000.0, 5000000.0), srs="+proj=utm +zone=32 +datum=WGS84 +units=m +no_defs"):
         self._georeferenced = georeferenced
         self._offset = offset
+        self.georef = types.ODM_GeoRef(CRS.from_proj4(srs), *offset) if georeferenced else None
 
     def is_georeferenced(self):
         return self._georeferenced
@@ -47,6 +51,24 @@ def _write_ply(path, points):
         f.write("end_header\n")
         for x, y, z in points:
             f.write("%.3f %.3f %.3f 128 128 128 3\n" % (x, y, z))
+
+
+def _write_dense_ply(path, points):
+    """Write points the way the dense step does, in binary and with normals"""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, 'wb') as f:
+        f.write(b"ply\nformat binary_little_endian 1.0\nelement vertex %d\n" % len(points))
+        for name in ("float32 x", "float32 y", "float32 z", "uint8 red", "uint8 green", "uint8 blue",
+                     "float32 nx", "float32 ny", "float32 nz", "uint8 views"):
+            f.write(b"property %s\n" % name.encode())
+        f.write(b"end_header\n")
+        for i, (x, y, z) in enumerate(points):
+            f.write(struct.pack("<3f3B3fB", x, y, z, i % 256, 20, 30, 0.0, 0.6, 0.8, 3))
+
+
+def _read(path):
+    with open(path, 'rb') as f:
+        return f.read()
 
 
 def _write_reconstruction(path, shot_positions, points, gps_accuracy=1.0):
@@ -123,6 +145,8 @@ class TestFilterPointsOutlierLimit(unittest.TestCase):
         extra_args=None,
         initial_boundary=None,
         gps_accuracy=1.0,
+        write_cloud=_write_ply,
+        **reconstruction_args,
     ):
         tree = types.ODM_Tree(tmpdir)
         argv = ['--project-path', tmpdir] + (extra_args or [])
@@ -141,11 +165,11 @@ class TestFilterPointsOutlierLimit(unittest.TestCase):
         )
 
         input_ply = os.path.join(tree.opensfm, 'reconstruction.ply') if args.fast_orthophoto else tree.openmvs_model
-        _write_ply(input_ply, cloud_points)
+        write_cloud(input_ply, cloud_points)
 
         outputs = {
             'tree': tree,
-            'reconstruction': _FakeReconstruction(georeferenced=georeferenced),
+            'reconstruction': _FakeReconstruction(georeferenced=georeferenced, **reconstruction_args),
         }
         if initial_boundary is not None:
             outputs['boundary'] = initial_boundary
@@ -337,6 +361,104 @@ class TestFilterPointsOutlierLimit(unittest.TestCase):
         limit_logs = self._limit_logs(infos)
         self.assertEqual(len(limit_logs), 1)
         self.assertIn('500 m', limit_logs[0])
+
+    # Height limit. The survey has its ground at 0 and a flight height of 50 m,
+    # so the limit lies at -20 m. The deep group stands beside the field, inside
+    # the horizontal limit, and has more points than the field.
+
+    def _deep_group(self, z):
+        return _grid_points(200, 20, 20, 10, 0.5, z=z)
+
+    def _height_logs(self, infos):
+        return [m for m in infos if m.startswith('Height limit:')]
+
+    def _filter_without_height_limit(self, tmpdir, name, points, write_cloud=_write_ply):
+        source, target, stats = [os.path.join(tmpdir, name + e) for e in ('_in.ply', '.ply', '.json')]
+        write_cloud(source, points)
+        point_cloud.filter(source, target, stats)
+        return _read(target), _read(stats)
+
+    def test_deep_group_is_left_out(self):
+        for write_cloud, options in ((_write_ply, []), (_write_dense_ply, []), (_write_ply, ['--fast-orthophoto'])):
+            with self.subTest(write_cloud=write_cloud.__name__, options=options), \
+                    tempfile.TemporaryDirectory() as tmpdir:
+                # The group comes last, so the other points stay the first ones
+                extent, _, infos = self._run_stage(tmpdir, self.survey_points + self._deep_group(-60.0),
+                                                   extra_args=options, write_cloud=write_cloud)
+                tree = types.ODM_Tree(tmpdir)
+                uncut, uncut_stats = self._filter_without_height_limit(
+                    tmpdir, 'uncut', self.survey_points + self._deep_group(-60.0), write_cloud)
+                _, survey_stats = self._filter_without_height_limit(tmpdir, 'survey', self.survey_points, write_cloud)
+                cut = _read(tree.filtered_point_cloud)
+                spacing = json.loads(_read(tree.filtered_point_cloud_stats))["spacing"]
+
+                self.assertEqual(extent['minz'], 0.0)
+                self.assertEqual(extent['maxx'], 45.0)
+                self.assertIn(b"element vertex 300\n", uncut)
+                self.assertEqual(cut, uncut.replace(b"element vertex 300\n", b"element vertex 100\n")[:len(cut)])
+                self.assertEqual(point_cloud.ply_info(tree.filtered_point_cloud)['vertex_count'], 100)
+                self.assertNotEqual(json.loads(uncut_stats)["spacing"], spacing)
+                self.assertEqual(json.loads(survey_stats)["spacing"], spacing)
+                logs = self._height_logs(infos)
+                self.assertEqual(len(logs), 1)
+                self.assertIn('200 of 300 points', logs[0])
+                self.assertIn('below -20.0 m', logs[0])
+
+    def test_cloud_above_height_limit_is_unchanged(self):
+        points = self.survey_points + self._deep_group(-19.0)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            _, _, infos = self._run_stage(tmpdir, points, write_cloud=_write_dense_ply)
+            tree = types.ODM_Tree(tmpdir)
+            expected = self._filter_without_height_limit(tmpdir, 'expected', points, _write_dense_ply)
+            self.assertEqual((_read(tree.filtered_point_cloud), _read(tree.filtered_point_cloud_stats)), expected)
+        self.assertIn('0 of 300 points', self._height_logs(infos)[0])
+
+    def test_no_height_limit_without_flight_height(self):
+        for case in ({"recon_points": [(0, 0, 0), (10, 0, 0)]}, {"gps_accuracy": None}, {"georeferenced": False}):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmpdir:
+                extent, _, infos = self._run_stage(tmpdir, self.survey_points + self._deep_group(-60.0), **case)
+                self.assertEqual(extent['minz'], -60.0)
+                self.assertEqual(self._height_logs(infos), [])
+
+    def test_no_height_limit_in_feet(self):
+        srs = "+proj=lcc +lat_0=33.5 +lon_0=-118 +lat_1=35.47 +lat_2=34.03 +datum=NAD83 +units=us-ft +no_defs"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            extent, _, infos = self._run_stage(tmpdir, self.survey_points + self._deep_group(-60.0), srs=srs)
+        self.assertEqual(extent['minz'], -60.0)
+        self.assertEqual(self._height_logs(infos), [])
+        self.assertEqual(len(self._limit_logs(infos)), 1)
+
+    def test_height_limit_follows_flight_height(self):
+        # Flight height 200 m -> margin 0.25 * 200 = 50 m
+        shots = [(x, y, 200) for x, y, _ in self.survey_shots]
+        for z, lowest in ((-49.0, -49.0), (-51.0, 0.0)):
+            with self.subTest(z=z), tempfile.TemporaryDirectory() as tmpdir:
+                extent, _, _ = self._run_stage(tmpdir, self.survey_points + self._deep_group(z), shot_positions=shots)
+                self.assertEqual(extent['minz'], lowest)
+
+    def test_stray_sparse_points_do_not_move_height_limit(self):
+        sparse = _grid_points(0, 0, 20, 20, 2.5) + [(20, 20, -500.0), (30, 30, -700.0)]
+        with tempfile.TemporaryDirectory() as tmpdir:
+            extent, _, _ = self._run_stage(tmpdir, self.survey_points + self._deep_group(-60.0), recon_points=sparse)
+        self.assertEqual(extent['minz'], 0.0)
+
+    def test_height_limit_with_boundary(self):
+        boundary = [(500000.0 + x, 5000000.0 + y) for x, y in
+                    ((-100, -100), (1000, -100), (1000, 1000), (-100, 1000), (-100, -100))]
+        with tempfile.TemporaryDirectory() as tmpdir:
+            extent, _, _ = self._run_stage(tmpdir, self.survey_points + self._deep_group(-60.0),
+                                           initial_boundary=boundary)
+        self.assertEqual(extent['minz'], 0.0)
+
+    def test_height_limit_reads_cloud_in_blocks(self):
+        results = []
+        for block_size in (7, 1000):
+            with tempfile.TemporaryDirectory() as tmpdir, \
+                    mock.patch.object(point_cloud, 'PLY_BLOCK_SIZE', block_size):
+                self._run_stage(tmpdir, self._deep_group(-60.0) + self.survey_points, write_cloud=_write_dense_ply)
+                tree = types.ODM_Tree(tmpdir)
+                results.append((_read(tree.filtered_point_cloud), _read(tree.filtered_point_cloud_stats)))
+        self.assertEqual(results[0], results[1])
 
 
 class TestFlightHeight(unittest.TestCase):

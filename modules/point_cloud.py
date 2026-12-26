@@ -1,4 +1,6 @@
 import os, sys, shutil, tempfile, math, json
+import numpy as np
+from scipy.spatial import cKDTree
 from modules import system
 from modules import log
 from modules import context
@@ -73,9 +75,10 @@ def split(input_point_cloud, outdir, filename_template, capacity, dims=None):
     return [os.path.join(outdir, f) for f in os.listdir(outdir)]
 
 
-def filter(input_point_cloud, output_point_cloud, output_stats, standard_deviation=2.5, sample_radius=0, boundary=None, max_concurrency=1):
+def filter(input_point_cloud, output_point_cloud, output_stats, standard_deviation=2.5, sample_radius=0, boundary=None, max_concurrency=1, min_height=None):
     """
     Filters a point cloud
+    :param min_height leave out the points below this height, in the units of the point cloud
     """
     if not os.path.exists(input_point_cloud):
         log.ERROR("{} does not exist. The program will now exit.".format(input_point_cloud))
@@ -113,6 +116,103 @@ def filter(input_point_cloud, output_point_cloud, output_stats, standard_deviati
 
     if not os.path.exists(output_point_cloud):
         log.WARNING("{} not found, filtering has failed.".format(output_point_cloud))
+    elif min_height is not None:
+        cut_below(output_point_cloud, output_stats, min_height)
+
+
+# Points read at a time from a filtered point cloud
+PLY_BLOCK_SIZE = 1000000
+
+def read_filtered_ply(path):
+    """
+    Read the points of a file that FPCFilter wrote, one block at a time
+    :return iterator over numpy arrays with one record per point
+    """
+    types = {"float": "<f4", "uchar": "u1"}
+    fields = []
+    with open(path, "rb") as f:
+        line = f.readline().strip()
+        while line != b"end_header":
+            if not line:
+                raise IOError("Cannot find end_header field. Invalid PLY?")
+            if line.startswith(b"property "):
+                _, field_type, name = line.decode("ascii").split(" ")
+                fields.append((name, types[field_type]))
+            line = f.readline().strip()
+
+        while True:
+            points = np.fromfile(f, dtype=fields, count=PLY_BLOCK_SIZE)
+            if len(points) == 0:
+                return
+            yield points
+
+
+def cut_below(ply_file, stats_file, min_height):
+    """
+    Leave out the points of a filtered point cloud that lie below a height,
+    and write the spacing of the other points to the statistics file.
+    Changes neither file when no point lies below the height.
+    """
+    count = 0
+    below = 0
+    for points in read_filtered_ply(ply_file):
+        count += len(points)
+        below += int(np.count_nonzero(points["z"] < min_height))
+
+    log.INFO("Height limit: left out %s of %s points, those below %.1f m" % (below, count, min_height))
+    if below == 0:
+        return
+
+    cut_file = ply_file + ".cut"
+    with open(cut_file, "wb") as out:
+        with open(ply_file, "rb") as f:
+            line = None
+            while line != b"end_header\n":
+                line = f.readline()
+                if line.startswith(b"element vertex "):
+                    line = b"element vertex %d\n" % (count - below)
+                out.write(line)
+        for points in read_filtered_ply(ply_file):
+            out.write(points[~(points["z"] < min_height)].tobytes())
+    os.replace(cut_file, ply_file)
+
+    if below < count:
+        with open(stats_file) as f:
+            stats = json.load(f)
+        stats["spacing"] = estimate_spacing(ply_file, count - below)
+        with open(stats_file, "w") as f:
+            json.dump(stats, f)
+
+
+def estimate_spacing(ply_file, count, samples=10000):
+    """
+    Estimate the spacing of a filtered point cloud the way FPCFilter does: the
+    most frequent distance, in whole centimeters, from a point to the two
+    nearest ones. FPCFilter divides their sum by three, and so does this.
+    :param count number of points in the file
+    """
+    def xyz(points):
+        return np.column_stack([points["x"], points["y"], points["z"]])
+
+    chosen = np.sort(np.random.default_rng(0).integers(count, size=min(count, samples)))
+    sampled = []
+    start = 0
+    for points in read_filtered_ply(ply_file):
+        inside = chosen[(chosen >= start) & (chosen < start + len(points))]
+        sampled.append(xyz(points[inside - start]))
+        start += len(points)
+    sampled = np.concatenate(sampled)
+
+    # A tree of one block at a time, because a tree of the whole cloud can
+    # take more memory than the machine has. The nearest is the point itself.
+    nearest = np.full((len(sampled), 3), np.inf)
+    for points in read_filtered_ply(ply_file):
+        distances, _ = cKDTree(xyz(points)).query(sampled, k=3)
+        nearest = np.sort(np.hstack([nearest, distances]), axis=1)[:, :3]
+
+    centimeters = np.ceil(nearest[:, 1:].sum(axis=1) / 3 * 100)
+    values, frequency = np.unique(centimeters, return_counts=True)
+    return float(values[np.argmax(frequency)]) / 100
 
 
 def get_spacing(stats_file, resolution_fallback=5.0):

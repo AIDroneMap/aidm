@@ -11,6 +11,8 @@ from modules.boundary import boundary_offset, compute_boundary_from_shots
 
 OUTLIER_DISTANCE_HEIGHT_FACTOR = 10.0
 OUTLIER_DISTANCE_MIN_METERS = 200.0
+OUTLIER_DEPTH_HEIGHT_FACTOR = 0.25
+OUTLIER_DEPTH_MIN_METERS = 20.0
 
 class ODMFilterPoints(types.ODM_Stage):
     writes = ["odm_filterpoints"]
@@ -37,9 +39,20 @@ class ODMFilterPoints(types.ODM_Stage):
 
             filter_boundary = boundary_offset(outputs.get('boundary'), reconstruction.get_proj_offset())
             limit_distance = None
-            if filter_boundary is None and reconstruction.is_georeferenced():
+            min_height = None
+            flight_height = None
+            # Without georeferencing the scale of the model is unknown
+            if reconstruction.is_georeferenced():
                 flight_height = gsd.opensfm_reconstruction_flight_height(tree.opensfm_reconstruction)
-                if flight_height is not None:
+            if flight_height is not None:
+                # In a coordinate system in feet the cameras stand at a height in feet above
+                # sparse points in meters, and the two cannot be compared
+                if reconstruction.georef.is_in_meters():
+                    # A few sparse points can lie deep below the ground, so the lowest one is no measure of it
+                    ground_height = gsd.opensfm_reconstruction_height_percentile(tree.opensfm_reconstruction, 1)
+                    min_height = ground_height - max(OUTLIER_DEPTH_MIN_METERS, OUTLIER_DEPTH_HEIGHT_FACTOR * flight_height)
+
+                if filter_boundary is None:
                     limit_distance = max(OUTLIER_DISTANCE_MIN_METERS, OUTLIER_DISTANCE_HEIGHT_FACTOR * flight_height)
                     filter_boundary = compute_boundary_from_shots(tree.opensfm_reconstruction, limit_distance)
                     if filter_boundary is not None:
@@ -54,7 +67,8 @@ class ODMFilterPoints(types.ODM_Stage):
                                 standard_deviation=args.pc_filter, 
                                 sample_radius=args.pc_sample,
                                 boundary=filter_boundary,
-                                max_concurrency=args.max_concurrency)
+                                max_concurrency=args.max_concurrency,
+                                min_height=min_height)
             
             # Quick check
             info = point_cloud.ply_info(tree.filtered_point_cloud)

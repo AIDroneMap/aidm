@@ -339,6 +339,10 @@ class ODM_GeoRef(object):
     
     def utm_offset(self):
         return (self.utm_east_offset, self.utm_north_offset)
+
+    def is_in_meters(self):
+        """Is the horizontal unit of the coordinate system the meter? Heights are always in meters"""
+        return self.srs.axis_info[0].unit_conversion_factor == 1
     
 class ODM_Tree(object):
     def __init__(self, root_path, gcp_file = None, geo_file = None, align_file = None):
