@@ -238,6 +238,66 @@ class TestRunOpenSfM(unittest.TestCase):
         with self.assertRaises(system.SubprocessException):
             octx.run("unknown_command")
 
+    def test_setup_writes_image_list_as_utf8(self):
+        import builtins
+        import contextlib
+        import io
+        from unittest import mock
+        from PIL import Image
+        from modules.gcp import GCPFile
+        from stages.odm_app import _has_invalid_saved_photo
+
+        image_path = os.path.join(self.tree.dataset_raw, "café.jpg")
+        Image.new("RGB", (64, 48), (10, 20, 30)).save(image_path, format="JPEG")
+        photo = ODM_Photo(image_path)
+        args = config.config(["--project-path", self.tree.root_path, "--skip-report"])
+        reconstruction = types.ODM_Reconstruction([photo])
+        reconstruction.gcp = GCPFile(None)
+        octx = OSFMContext(self.tree.opensfm)
+
+        real_open = builtins.open
+
+        def cp1252_default_open(file, mode="r", *args, **kwargs):
+            if "b" not in mode and len(args) < 2 and "encoding" not in kwargs:
+                kwargs["encoding"] = "cp1252"
+            return real_open(file, mode, *args, **kwargs)
+
+        buf = io.StringIO()
+        with mock.patch("builtins.open", cp1252_default_open), contextlib.redirect_stdout(buf):
+            octx.setup(args, self.tree.dataset_raw, [photo], reconstruction)
+            octx._check_image_list()
+            invalid = _has_invalid_saved_photo(self.tree.root_path)
+
+        self.assertFalse(invalid)
+        self.assertNotIn("Cannot read saved photo list", buf.getvalue())
+        with open(self.opensfm("image_list.txt"), "rb") as f:
+            self.assertEqual(f.read(), (image_path + "\n").encode("utf-8"))
+
+    def test_run_starts_opensfm_in_utf8_mode_on_windows(self):
+        from unittest import mock
+        from modules import system
+
+        self.write_project(perspective_camera(), stopped=True)
+        octx = OSFMContext(self.tree.opensfm)
+
+        with mock.patch.object(sys, "platform", "win32"), \
+             mock.patch.object(system, "run") as run_mock:
+            octx.run("reconstruct --algorithm incremental")
+
+        run_mock.assert_called_once()
+        cmd = run_mock.call_args.args[0]
+        self.assertEqual(cmd, [
+            sys.executable,
+            "-X",
+            "utf8",
+            os.path.join(context.opensfm_path, "bin", "opensfm_main.py"),
+            "reconstruct",
+            "--algorithm",
+            "incremental",
+            self.tree.opensfm,
+        ])
+        self.assertIn("GDAL_SKIP", run_mock.call_args.kwargs["env_vars"])
+
     def test_other_cameras_keep_their_configuration(self):
         settings, image_path = self.write_project(perspective_camera(), stopped=False)
         self.run_stage(image_path)
