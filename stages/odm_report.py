@@ -131,6 +131,9 @@ class ODMReport(types.ODM_Stage):
 
                 # Add runtime stats
                 total_time = (system.now_raw() - outputs['start_time']).total_seconds()
+                if self.journal is not None:
+                    # Results that this start took over from one that was stopped
+                    total_time += sum(self.journal.earlier_seconds.values())
                 odm_stats['odm_processing_statistics'] = {
                     'total_time': total_time,
                     'total_time_human': hms(total_time),

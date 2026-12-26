@@ -7,6 +7,8 @@ from modules import types
 from modules import io
 from modules import system
 from modules import log
+from modules.arghelpers import has_explicit_rerun
+from modules.journal import exists_any
 from modules.osfm import OSFMContext
 
 from stages.dataset import ODMLoadDatasetStage
@@ -426,26 +428,58 @@ class ODMApp:
             .connect(report) \
             .connect(postprocess)
                 
-    def take_over_finished_submodel(self):
+    def make_deleted_files_again(self):
         """
-        A submodel that ended well has no journal. After a stop before the
-        split job recorded that end, the submodel starts again, and
-        --optimize-disk-space has deleted what its stages from opensfm to
-        odm_georeferencing pass on.
+        Tell the files that --optimize-disk-space deleted from missing results.
+        The stages from opensfm to odm_georeferencing pass such files on. When
+        all of them are finished, none is missing. When one has to run again
+        and its input is gone, all of them run again.
         """
         opensfm = next(s for s in self.stages if s.name == "opensfm")
         octx = OSFMContext(opensfm.path("opensfm"))
-        if self.journal is None or self.journal.split_input is None or self.journal.previous is not None or \
-           not io.file_exists(opensfm.path("options.json")) or io.file_exists(octx.path("tracks.csv")):
+        if self.journal is None or not io.file_exists(octx.recon_file()) or io.file_exists(octx.path("tracks.csv")) or \
+           opensfm.rerun() or opensfm.name in self.journal.stale:
             return
 
-        finished = []
-        stage = opensfm
-        while stage.name != "odm_dem":
-            if stage.name not in self.journal.stale and not stage.rerun() and (stage is opensfm or stage.has_results()):
-                finished.append(stage.name)
-            stage = stage.next_stage
-        self.journal.take_as_finished(finished)
+        chain = [opensfm]
+        while chain[-1].name != "odm_georeferencing":
+            chain.append(chain[-1].next_stage)
+
+        # The journal of a run that ended well is gone
+        if self.journal.previous is None and io.file_exists(opensfm.path("options.json")):
+            self.journal.take_as_finished([s.name for s in chain if s.name not in self.journal.stale and
+                                           not s.rerun() and (s is opensfm or s.has_results())])
+
+        # Only a split job can make again what it put in a submodel
+        if self.journal.split_input is not None:
+            return
+
+        names = [s.name for s in self.stages]
+        end = names.index(opensfm.args.rerun or opensfm.args.end_with)
+        again = [s for s in chain if names.index(s.name) <= end and not s.is_finished()]
+        maker_runs = {s.name for s in again}
+        missing = [s.name for s in again for pattern, maker in s.needs.items()
+                   if maker not in maker_runs and not exists_any(s.args.project_path, [pattern])]
+        if not missing and opensfm not in again:
+            return
+
+        log.WARNING("The %s stage needs files that --optimize-disk-space deleted. All stages from opensfm on run again" %
+                    (missing + [opensfm.name])[0])
+        args = opensfm.args
+        stale = []
+        if has_explicit_rerun(args):
+            # Leave the results that the user did not ask for
+            end = names.index(args.rerun or args.rerun_from[0]) - 1
+        else:
+            # This run does not replace the results after --end-with, and they
+            # belong to the old reconstruction
+            stale = names[end + 1:]
+
+        # As after a changed option, a stage replaces what it makes and leaves
+        # what only the earlier options made
+        again = names[names.index(opensfm.name):end + 1]
+        args.rerun_from = again + [n for n in args.rerun_from or [] if n not in again]
+        self.journal.run_again(again, stale)
 
     def discard_stale(self):
         """
@@ -506,6 +540,9 @@ class ODMApp:
 
     def execute(self):
         try:
+            # Move the start back to opensfm first so a replaced image_list.txt is skipped.
+            # make_deleted_files_again() reads no saved photo list and deletes no file.
+            self.make_deleted_files_again()
             if self.journal is not None:
                 skip_db, skip_list, skip_submodels = self._saved_photo_lists_to_skip()
                 if _has_invalid_saved_photo(self.project_path, skip_db, skip_list, skip_submodels):
@@ -516,7 +553,6 @@ class ODMApp:
                             "Run the parent job again to rebuild the submodels."
                         )
                     self.journal.invalidate(None)
-            self.take_over_finished_submodel()
             self.discard_stale()
             outputs = {}
             self.first_stage.run(outputs)

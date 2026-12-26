@@ -14,6 +14,8 @@ from modules.point_cloud import fast_merge_ply
 
 class ODMOpenMVSStage(types.ODM_Stage):
     writes = ["opensfm/undistorted/openmvs"]
+    needs = {"opensfm/undistorted/images": "opensfm",
+             "opensfm/undistorted/reconstruction.json": "opensfm"}
 
     def process(self, args, outputs):
         # get inputs
