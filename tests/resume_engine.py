@@ -374,7 +374,7 @@ class Fakes:
         osfm.tools.load_reconstruction_shots = lambda meta_data: meta_data.get_submodel_paths()
         osfm.tools.align_reconstructions = lambda shots, *args: shots
         osfm.tools.apply_transformations = self.align
-        osfm.OSFMContext.export_geocoords = lambda octx, proj4, offset: self.export_geocoords(octx.opensfm_project_path)
+        osfm.OSFMContext.export_geocoords = lambda octx, proj4, offset, photos: self.export_geocoords(octx.opensfm_project_path)
         for name, stage in self.later_stages().items():
             setattr(odm_app, name, stage)
 

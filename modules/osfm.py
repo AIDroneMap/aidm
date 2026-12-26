@@ -15,6 +15,7 @@ from modules import system
 from modules import context
 from modules import camera
 from modules import location
+from modules.lean import warn_about_false_heights
 from modules.gcp import GCPFile
 from modules.journal import remove, write_atomic
 from modules.photo import find_largest_photo_dims, find_largest_photo
@@ -782,7 +783,7 @@ class OSFMContext:
         
         log.INFO("Wrote reference_lla.json")
 
-    def export_geocoords(self, proj4, offset):
+    def export_geocoords(self, proj4, offset, photos=()):
         """
         Write reconstruction.geocoords.json, the reconstruction moved from the
         local frame of reference_lla.json to map coordinates minus the offset.
@@ -795,6 +796,8 @@ class OSFMContext:
         camera sees. Each sparse point takes its exact map position.
         :param proj4 (str) map projection
         :param offset ((float, float)) easting and northing to subtract
+        :param photos photos of the job when the model was fitted to their
+            positions: the log warns when their heights tilt it
         """
         data = DataSet(self.opensfm_project_path)
         reference = data.load_reference()
@@ -806,6 +809,10 @@ class OSFMContext:
             return np.column_stack(project(lon, lat, alt)) - [offset[0], offset[1], 0]
 
         reconstructions = data.load_reconstruction()
+        # Checked here because a large reconstruction takes long to load
+        if photos:
+            warn_about_false_heights(reconstructions[0], photos)
+
         for r in reconstructions:
             points = list(r.points.values())
             positions = to_map([p.coordinates for p in points])
