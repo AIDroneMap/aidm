@@ -162,8 +162,8 @@ class Video2Dataset:
             except ValueError as e:
                 log.WARNING("Skipping %s: %s" % (input_file, e))
                 continue
-            if video_info.frame_rate <= 0:
-                log.WARNING("Skipping %s: invalid frame rate %s" % (input_file, video_info.frame_rate))
+            if not _video_info_gives_frames(video_info):
+                log.WARNING("Skipping %s: video has %s frames at %s fps" % (input_file, video_info.total_frames, video_info.frame_rate))
                 continue
             log.INFO(video_info)
 
@@ -435,6 +435,18 @@ def get_video_info(input_file):
         video.release()
 
     return collections.namedtuple("VideoInfo", ["total_frames", "frame_rate", "basename"])(total_frames, frame_rate, basename)
+
+
+def _video_info_gives_frames(video_info):
+    return video_info.total_frames > 0 and video_info.frame_rate > 0
+
+
+def video_gives_frames(input_file):
+    """Return True when input_file matches its container, opens, and has positive frame count and frame rate."""
+    try:
+        return _video_info_gives_frames(get_video_info(input_file))
+    except ValueError:
+        return False
 
 def float_to_rational(f):
     f = Fraction(f).limit_denominator()
