@@ -1,6 +1,7 @@
-import os, re, traceback, sys
+import json, os, re, traceback, sys
 
 from modules import context
+from modules import get_image_size
 from modules import osfm
 from modules import types
 from modules import io
@@ -23,6 +24,75 @@ from stages.splitmerge import ODMSplitStage, ODMMergeStage
 
 from stages.odm_report import ODMReport
 from stages.odm_postprocess import ODMPostProcess
+
+
+def _is_vsi_path(path):
+    return path.lower().startswith("/vsi")
+
+
+def _saved_photo_dirs(project_path):
+    """Return the project folder and any local submodel folders inside it."""
+    dirs = [project_path]
+    submodels_dir = os.path.join(project_path, "submodels")
+    if os.path.isdir(submodels_dir) and not os.path.islink(submodels_dir):
+        for name in sorted(os.listdir(submodels_dir)):
+            path = os.path.join(submodels_dir, name)
+            if name.startswith("submodel_") and os.path.isdir(path) and not os.path.islink(path):
+                dirs.append(path)
+    return dirs
+
+
+def _has_invalid_saved_photo(project_path):
+    """Return True if a readable saved photo list names a photo the engine leaves out."""
+    invalid = False
+
+    def check(base_dir, entry):
+        nonlocal invalid
+        photo_path = os.path.join(base_dir, entry)
+        if os.path.isfile(photo_path):
+            try:
+                get_image_size.check_tiff(photo_path)
+            except get_image_size.NotATiffError as e:
+                log.WARNING("%s will not be used: %s" % (os.path.basename(entry), str(e)))
+                invalid = True
+        elif _is_vsi_path(photo_path):
+            log.WARNING("%s will not be used: it is not a file" % os.path.basename(entry))
+            invalid = True
+
+    for target in _saved_photo_dirs(project_path):
+        db_path = os.path.join(target, "images.json")
+        if os.path.isfile(db_path):
+            images_dir = os.path.join(target, "images")
+            try:
+                with open(db_path, "r", encoding="utf-8") as f:
+                    entries = json.load(f)
+            except (OSError, ValueError) as e:
+                log.WARNING("Cannot read saved photo list %s: %s" % (db_path, str(e)))
+            else:
+                if not isinstance(entries, list):
+                    log.WARNING("Cannot read saved photo list %s: expected a list" % db_path)
+                else:
+                    for entry in entries:
+                        if isinstance(entry, dict) and isinstance(entry.get("filename"), str):
+                            check(images_dir, entry["filename"])
+
+        opensfm_dir = os.path.join(target, "opensfm")
+        list_path = os.path.join(opensfm_dir, "image_list.txt")
+        if os.path.isfile(list_path):
+            try:
+                with open(list_path, "r", encoding="utf-8") as f:
+                    lines = f.read().splitlines()
+            except (OSError, ValueError) as e:
+                log.WARNING("Cannot read saved photo list %s: %s" % (list_path, str(e)))
+            else:
+                if not any(line.strip() for line in lines):
+                    log.WARNING("Cannot read saved photo list %s: list is empty" % list_path)
+                else:
+                    for line in lines:
+                        if line:
+                            check(opensfm_dir, line)
+
+    return invalid
 
 
 ORTHOPHOTO_OUTPUT_FILES = (
@@ -432,6 +502,16 @@ class ODMApp:
 
     def execute(self):
         try:
+            # Scan before make_deleted_files_again() so a rejected list invalidates
+            # the run before disk-space recovery runs or logs.
+            if self.journal is not None and _has_invalid_saved_photo(self.args.project_path):
+                split_input = self.journal.split_input or OSFMContext(os.path.join(self.args.project_path, "opensfm")).split_input()
+                if split_input is not None:
+                    raise system.ExitException(
+                        "A saved photo list in this submodel names a photo that will not be used. "
+                        "Run the parent job again to rebuild the submodels."
+                    )
+                self.journal.invalidate(None)
             self.make_deleted_files_again()
             self.discard_stale()
             outputs = {}

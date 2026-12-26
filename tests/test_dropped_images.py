@@ -1,5 +1,6 @@
 import contextlib
 import io
+import json
 import os
 import re
 import shutil
@@ -137,6 +138,32 @@ class TestDroppedImages(unittest.TestCase):
         self.assertIn("photo.tif will not be used: its name ends in .tif, but the file is not a TIFF", warnings)
         self.assertIn("photo.TIFF will not be used: its name ends in .TIFF, but the file is not a TIFF", warnings)
 
+    def test_other_format_named_tif_in_images_database_is_left_out(self):
+        write_tiff(os.path.join(self.images_dir, "good.tif"), bands=3)
+        write_jpeg(os.path.join(self.images_dir, "good.jpg"))
+        photos, _ = self.run_stage()
+        self.assertEqual(sorted(p.filename for p in photos), ["good.jpg", "good.tif"])
+
+        Image.new("RGB", (64, 48)).save(os.path.join(self.images_dir, "photo.tif"), format="PNG")
+        with open(os.path.join(self.images_dir, "ppm.TIFF"), "wb") as f:
+            f.write(b"P6\n2 2\n255\n" + b"\x00" * 12)
+
+        database = os.path.join(self.project, "images.json")
+        with open(database, "r") as f:
+            entries = json.load(f)
+        template = next(entry for entry in entries if entry["filename"] == "good.tif")
+        for name in ("photo.tif", "ppm.TIFF"):
+            entries.append(dict(template, filename=name))
+        with open(database, "w") as f:
+            json.dump(entries, f)
+
+        photos, warnings = self.run_stage()
+
+        self.assertEqual(sorted(p.filename for p in photos), ["good.jpg", "good.tif"])
+        self.assertIn("photo.tif will not be used: its name ends in .tif, but the file is not a TIFF", warnings)
+        self.assertIn("ppm.TIFF will not be used: its name ends in .TIFF, but the file is not a TIFF", warnings)
+
+
     def test_band_count_is_read_from_tiff_only(self):
         png = os.path.join(self.images_dir, "photo.tif")
         Image.new("RGB", (64, 48)).save(png, format="PNG")
@@ -160,6 +187,81 @@ class TestDroppedImages(unittest.TestCase):
         matched = [m for m in warnings if m.startswith(prefix)]
         self.assertEqual(len(matched), 1, warnings)
         self.assertIn(expected_reason, matched[0])
+
+    def test_load_images_database_rejects_unreadable_and_non_list_json(self):
+        from modules import system
+        from stages.dataset import load_images_database
+        from stages.odm_app import _has_invalid_saved_photo
+
+        db_path = os.path.join(self.project, "images.json")
+        for payload in (b"\xff\xfe", b"", b"\n  \t\r\n", b"{", b"{}", b'"text"', b"123", b"null"):
+            with self.subTest(payload=payload):
+                with open(db_path, "wb") as f:
+                    f.write(payload)
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    self.assertFalse(_has_invalid_saved_photo(self.project))
+                self.assertIn("Cannot read saved photo list", buf.getvalue())
+                with self.assertRaises(system.ExitException) as ctx:
+                    load_images_database(db_path, self.images_dir)
+                self.assertIn("Cannot read saved photo list", str(ctx.exception))
+                self.assertIn("images.json", str(ctx.exception))
+
+        opensfm_dir = os.path.join(self.project, "opensfm")
+        os.makedirs(opensfm_dir, exist_ok=True)
+        list_path = os.path.join(opensfm_dir, "image_list.txt")
+        for payload in (b"", b"\n  \t\r\n"):
+            with self.subTest(list_payload=payload):
+                with open(db_path, "w", encoding="utf-8") as f:
+                    f.write("[]")
+                with open(list_path, "wb") as f:
+                    f.write(payload)
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    self.assertFalse(_has_invalid_saved_photo(self.project))
+                self.assertIn("Cannot read saved photo list", buf.getvalue())
+                self.assertIn("image_list.txt", buf.getvalue())
+
+        for payload in (b"[123]", b"[null]"):
+            with self.subTest(payload=payload):
+                with open(db_path, "wb") as f:
+                    f.write(payload)
+                with self.assertRaises(system.ExitException) as ctx:
+                    load_images_database(db_path, self.images_dir)
+                self.assertIn("Cannot read saved photo list", str(ctx.exception))
+                self.assertIn("images.json", str(ctx.exception))
+
+    def test_saved_photo_lists_are_read_as_utf8(self):
+        import builtins
+        from stages.dataset import load_images_database
+        from stages.odm_app import _has_invalid_saved_photo
+
+        db_path = os.path.join(self.project, "images.json")
+        opensfm_dir = os.path.join(self.project, "opensfm")
+        os.makedirs(opensfm_dir, exist_ok=True)
+        list_path = os.path.join(opensfm_dir, "image_list.txt")
+
+        # Raw UTF-8 sequence for U+0081 is invalid under cp1252.
+        with open(db_path, "wb") as f:
+            f.write(b'[{"filename": "p\xc2\x81.jpg"}]')
+        with open(list_path, "wb") as f:
+            f.write(b"../images/p\xc2\x81.jpg\n")
+
+        real_open = builtins.open
+
+        def cp1252_default_open(file, mode="r", *args, **kwargs):
+            if "b" not in mode and len(args) < 2 and "encoding" not in kwargs:
+                kwargs["encoding"] = "cp1252"
+            return real_open(file, mode, *args, **kwargs)
+
+        buf = io.StringIO()
+        with mock.patch("builtins.open", cp1252_default_open), contextlib.redirect_stdout(buf):
+            photos = load_images_database(db_path, self.images_dir)
+            invalid = _has_invalid_saved_photo(self.project)
+
+        self.assertFalse(invalid)
+        self.assertEqual([p.filename for p in photos], ["p\u0081.jpg"])
+        self.assertNotIn("Cannot read saved photo list", buf.getvalue())
 
     def test_good_images_do_not_open_rasterio(self):
         good_jpg = os.path.join(self.images_dir, "good.jpg")

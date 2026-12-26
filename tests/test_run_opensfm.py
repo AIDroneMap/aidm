@@ -4,6 +4,7 @@ so that only the steps from the undistortion on do any work.
 """
 import glob
 import os
+import sys
 import tempfile
 import unittest
 
@@ -11,7 +12,7 @@ import cv2
 import numpy as np
 import yaml
 
-from modules import config, types
+from modules import config, context, types
 from modules.journal import RunJournal
 from modules.osfm import OSFMContext
 from modules.photo import ODM_Photo
@@ -150,6 +151,127 @@ class TestRunOpenSfM(unittest.TestCase):
                 self.write_project(panorama_camera(), stopped=True)
                 OSFMContext(self.tree.opensfm).convert_and_undistort(IMAGE_WIDTH, runId=run_id)
                 self.assertEqual(self.read_config()["depthmap_resolution"], IMAGE_WIDTH // 4)
+
+    def test_convert_and_undistort_drops_non_tiff_and_missing_entries(self):
+        import contextlib
+        import io
+        from PIL import Image
+
+        camera = perspective_camera()
+        self.write_project(camera, stopped=True)
+        space_dir = self.opensfm(" ", "images")
+        os.makedirs(space_dir)
+        Image.new("RGB", (64, 48), (10, 20, 30)).save(os.path.join(space_dir, "extra.tif"), format="PNG")
+        with open(self.opensfm("image_list.txt"), "a") as f:
+            f.write(" /images/extra.tif\n/vsimem/missing.tif\n")
+
+        data = DataSet(self.tree.opensfm)
+        recon = data.load_reconstruction()[0]
+        recon.create_shot("extra.tif", camera.id, pygeometry.Pose())
+        recon.create_shot("missing.tif", camera.id, pygeometry.Pose())
+        data.save_reconstruction([recon])
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            OSFMContext(self.tree.opensfm).convert_and_undistort(IMAGE_WIDTH)
+
+        output = buf.getvalue()
+        self.assertEqual(os.listdir(self.opensfm("undistorted", "images")), ["a.jpg.tif"])
+        self.assertIn("extra.tif will not be used: its name ends in .tif, but the file is not a TIFF", output)
+        self.assertIn("missing.tif will not be used: it is not a file", output)
+
+    def test_unreadable_image_list_reports_file_name(self):
+        import shutil
+        from unittest import mock
+        from modules import system
+
+        _, image_path = self.write_project(perspective_camera(), stopped=True)
+        list_path = self.opensfm("image_list.txt")
+        features_keep = self.opensfm("features", "keep.txt")
+        matches_keep = self.opensfm("matches", "keep.txt")
+        open(features_keep, "w", encoding="utf-8").close()
+        open(matches_keep, "w", encoding="utf-8").close()
+        shutil.rmtree(self.opensfm("exif"))
+
+        octx = OSFMContext(self.tree.opensfm)
+        for payload in (b"\xff\xfe", b"", b"\n  \t\r\n"):
+            with self.subTest(payload=payload):
+                with open(list_path, "wb") as f:
+                    f.write(payload)
+
+                with self.assertRaises(system.ExitException) as ctx:
+                    octx.convert_and_undistort(IMAGE_WIDTH)
+                self.assertIn("Cannot read saved photo list", str(ctx.exception))
+                self.assertIn("image_list.txt", str(ctx.exception))
+
+                if os.path.isdir(self.opensfm("exif")):
+                    shutil.rmtree(self.opensfm("exif"))
+                with self.assertRaises(system.ExitException) as ctx:
+                    octx.photos_to_metadata([ODM_Photo(image_path)], False, 0, 10)
+                self.assertIn("Cannot read saved photo list", str(ctx.exception))
+                self.assertIn("image_list.txt", str(ctx.exception))
+
+                with self.assertRaises(system.ExitException) as ctx:
+                    octx.take_own_features(octx)
+                self.assertIn("Cannot read saved photo list", str(ctx.exception))
+                self.assertIn("image_list.txt", str(ctx.exception))
+                self.assertTrue(os.path.isfile(features_keep))
+                self.assertTrue(os.path.isfile(matches_keep))
+
+                if sys.platform != "win32":
+                    fake_opensfm = os.path.join(self.tree.root_path, "fake_opensfm")
+                    os.makedirs(os.path.join(fake_opensfm, "bin"), exist_ok=True)
+                    marker = os.path.join(self.tree.root_path, "opensfm_ran")
+                    fake_bin = os.path.join(fake_opensfm, "bin", "opensfm")
+                    with open(fake_bin, "w", encoding="utf-8") as f:
+                        f.write("#!%s\nopen(%r, 'w').close()\n" % (sys.executable, marker))
+                    os.chmod(fake_bin, 0o755)
+                    with mock.patch.object(context, "opensfm_path", fake_opensfm):
+                        with self.assertRaises(system.ExitException) as ctx:
+                            octx.run("detect_features")
+                    self.assertIn("Cannot read saved photo list", str(ctx.exception))
+                    self.assertIn("image_list.txt", str(ctx.exception))
+                    self.assertFalse(os.path.exists(marker))
+
+        with open(list_path, "w", encoding="utf-8") as f:
+            f.write(image_path + "\n")
+        with self.assertRaises(system.SubprocessException):
+            octx.run("unknown_command")
+
+    def test_setup_writes_image_list_as_utf8(self):
+        import builtins
+        import contextlib
+        import io
+        from unittest import mock
+        from PIL import Image
+        from modules.gcp import GCPFile
+        from stages.odm_app import _has_invalid_saved_photo
+
+        image_path = os.path.join(self.tree.dataset_raw, "café.jpg")
+        Image.new("RGB", (64, 48), (10, 20, 30)).save(image_path, format="JPEG")
+        photo = ODM_Photo(image_path)
+        args = config.config(["--project-path", self.tree.root_path, "--skip-report"])
+        reconstruction = types.ODM_Reconstruction([photo])
+        reconstruction.gcp = GCPFile(None)
+        octx = OSFMContext(self.tree.opensfm)
+
+        real_open = builtins.open
+
+        def cp1252_default_open(file, mode="r", *args, **kwargs):
+            if "b" not in mode and len(args) < 2 and "encoding" not in kwargs:
+                kwargs["encoding"] = "cp1252"
+            return real_open(file, mode, *args, **kwargs)
+
+        buf = io.StringIO()
+        with mock.patch("builtins.open", cp1252_default_open), contextlib.redirect_stdout(buf):
+            octx.setup(args, self.tree.dataset_raw, [photo], reconstruction)
+            octx._check_image_list()
+            invalid = _has_invalid_saved_photo(self.tree.root_path)
+
+        self.assertFalse(invalid)
+        self.assertNotIn("Cannot read saved photo list", buf.getvalue())
+        with open(self.opensfm("image_list.txt"), "rb") as f:
+            self.assertEqual(f.read(), (image_path + "\n").encode("utf-8"))
 
     def test_other_cameras_keep_their_configuration(self):
         settings, image_path = self.write_project(perspective_camera(), stopped=False)

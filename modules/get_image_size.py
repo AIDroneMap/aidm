@@ -24,6 +24,14 @@ def _is_named_tiff(file_path):
     return os.path.splitext(file_path)[1].lower() in (".tif", ".tiff")
 
 
+def check_tiff(file_path):
+    """Raise NotATiffError when a file named .tif or .tiff does not start as a TIFF."""
+    if _is_named_tiff(file_path):
+        with open(file_path, "rb") as f:
+            if f.read(4) not in TIFF_SIGNATURES:
+                raise NotATiffError("its name ends in %s, but the file is not a TIFF" % os.path.splitext(file_path)[1])
+
+
 def _tiff_band_count(file_path):
     """Return the band count of a TIFF file using rasterio, or None."""
     if not _is_named_tiff(file_path):
@@ -43,10 +51,7 @@ def get_image_size(file_path, fallback_on_error=True):
     Return (width, height) for a given img file
     """
     # Later stages read these files with GDAL, which goes by the content
-    if _is_named_tiff(file_path):
-        with open(file_path, "rb") as f:
-            if f.read(4) not in TIFF_SIGNATURES:
-                raise NotATiffError("its name ends in %s, but the file is not a TIFF" % os.path.splitext(file_path)[1])
+    check_tiff(file_path)
 
     try:
         if file_path[-4:].lower() in [".dng", ".raw", ".nef"]:

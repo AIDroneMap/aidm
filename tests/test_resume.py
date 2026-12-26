@@ -737,6 +737,361 @@ class TestResume(EngineTest):
         self.assertEqual(engine.work[0], "odm_meshing")
         self.assertSameTree(project, expected)
 
+    def test_non_tiff_in_opensfm_image_list_is_discarded(self):
+        from PIL import Image
+
+        def add_tiff(project):
+            Image.new("RGB", (64, 48), (10, 20, 30)).save(os.path.join(project, "images", "good.tif"), format="TIFF")
+
+        def plant_bad_tiff(project, name, in_database, in_image_list=True):
+            path = os.path.join(project, "images", name)
+            Image.new("RGB", (64, 48), (10, 20, 30)).save(path, format="PNG")
+            record_path = os.path.join(project, IMAGE_FILES)
+            record = json.loads(self.read(record_path))
+            record["files"][name] = os.path.getsize(path)
+            with open(record_path, "w") as f:
+                json.dump(record, f)
+            if in_database:
+                db_path = os.path.join(project, "images.json")
+                entries = json.loads(self.read(db_path))
+                template = next(entry for entry in entries if entry["filename"] == "good.tif")
+                entries.append(dict(template, filename=name))
+                with open(db_path, "w") as f:
+                    json.dump(entries, f)
+            if in_image_list:
+                list_path = os.path.join(project, "opensfm", "image_list.txt")
+                entry = os.path.join(os.path.realpath(project), "images", name) if in_database else os.path.join("..", "images", name)
+                with open(list_path, "a") as f:
+                    f.write(entry + "\n")
+
+        def mark_stale_outputs(project):
+            cameras_path = os.path.join(project, "cameras.json")
+            openmvs_path = os.path.join(project, "opensfm", "undistorted", "openmvs", "scene_dense_dense_filtered.ply")
+            with open(cameras_path, "w") as f:
+                json.dump({"stale": {}}, f)
+            with open(openmvs_path, "w") as f:
+                f.write("stale")
+            return cameras_path, openmvs_path
+
+        # Stopped after OpenSfM setup, with the non-TIFF in both images.json and image_list.txt
+        project = self.project()
+        add_tiff(project)
+        engine = self.Engine(project, fail_at="detect_features")
+        self.assertNotEqual(engine.start(), 0)
+        os.remove(os.path.join(project, FILENAME))
+        plant_bad_tiff(project, "fake.tif", in_database=True)
+        engine.fail_at = None
+        self.start(engine)
+        self.assertIn("detect_features", engine.work)
+        self.assertNotIn("fake.tif", self.read(os.path.join(project, "opensfm", "image_list.txt")))
+        self.assertIn("good.tif", self.read(os.path.join(project, "opensfm", "image_list.txt")))
+        self.assertNotIn("fake.tif.features", os.listdir(os.path.join(project, "opensfm", "features")))
+        self.assertIn("good.tif.features", os.listdir(os.path.join(project, "opensfm", "features")))
+        self.assertNotIn("fake.tif.tif", os.listdir(os.path.join(project, "opensfm", "undistorted", "images")))
+        self.assertIn("good.tif.tif", os.listdir(os.path.join(project, "opensfm", "undistorted", "images")))
+        self.assertIn("fake.tif will not be used: its name ends in .tif, but the file is not a TIFF", engine.log)
+
+        # Older project without a journal, cached cameras.json and dense model,
+        # and a relative path in image_list.txt only
+        project = self.project()
+        add_tiff(project)
+        engine = self.Engine(project, fail_at="odm_meshing")
+        self.assertNotEqual(engine.start(), 0)
+        os.remove(os.path.join(project, FILENAME))
+        cameras_path, openmvs_path = mark_stale_outputs(project)
+        plant_bad_tiff(project, "extra.tif", in_database=False)
+        recon_path = os.path.join(project, "opensfm", "reconstruction.json")
+        recon = json.loads(self.read(recon_path))
+        recon[0]["shots"]["extra.tif"] = dict(recon[0]["shots"]["good.tif"])
+        with open(recon_path, "w") as f:
+            json.dump(recon, f)
+        os.remove(os.path.join(project, "opensfm", "undistorted", "nominal_done.txt"))
+        engine.fail_at = None
+        self.start(engine)
+        self.assertIn("detect_features", engine.work)
+        self.assertIn("openmvs", engine.work)
+        self.assertNotIn("stale", self.read(cameras_path))
+        self.assertNotIn("stale", self.read(openmvs_path))
+        self.assertNotIn("extra.tif", self.read(os.path.join(project, "opensfm", "image_list.txt")))
+        self.assertNotIn("extra.tif.features", os.listdir(os.path.join(project, "opensfm", "features")))
+        self.assertNotIn("extra.tif.tif", os.listdir(os.path.join(project, "opensfm", "undistorted", "images")))
+        self.assertNotIn("extra.tif", self.read(recon_path))
+        self.assertIn("extra.tif will not be used: its name ends in .tif, but the file is not a TIFF", engine.log)
+
+        # Entries in image_list.txt with leading whitespace, alternate line breaks or non-file paths
+        project = self.project()
+        add_tiff(project)
+        engine = self.Engine(project, fail_at="export_visualsfm")
+        self.assertNotEqual(engine.start(), 0)
+        os.remove(os.path.join(project, FILENAME))
+        space_dir = os.path.join(project, "opensfm", " ", "images")
+        os.makedirs(space_dir)
+        for name in ("extra.tif", "split.tif"):
+            Image.new("RGB", (64, 48), (10, 20, 30)).save(os.path.join(space_dir, name), format="PNG")
+        with open(os.path.join(project, "opensfm", "image_list.txt"), "a") as f:
+            f.write(" /images/extra.tif\n../images/good.tif\x0c /images/split.tif\n/vsimem/missing.tif\n")
+        recon_path = os.path.join(project, "opensfm", "reconstruction.json")
+        recon = json.loads(self.read(recon_path))
+        for name in ("extra.tif", "split.tif", "missing.tif"):
+            recon[0]["shots"][name] = dict(recon[0]["shots"]["good.tif"])
+        with open(recon_path, "w") as f:
+            json.dump(recon, f)
+        os.remove(os.path.join(project, "opensfm", "undistorted", "nominal_done.txt"))
+        engine.fail_at = None
+        self.start(engine)
+        self.assertIn("detect_features", engine.work)
+        self.assertIn("openmvs", engine.work)
+        for name in ("extra.tif", "split.tif", "missing.tif"):
+            self.assertNotIn(name, self.read(os.path.join(project, "opensfm", "image_list.txt")))
+            self.assertNotIn(name + ".features", os.listdir(os.path.join(project, "opensfm", "features")))
+            self.assertNotIn(name + ".tif", os.listdir(os.path.join(project, "opensfm", "undistorted", "images")))
+            self.assertNotIn(name, self.read(recon_path))
+        self.assertIn("extra.tif will not be used: its name ends in .tif, but the file is not a TIFF", engine.log)
+        self.assertIn("split.tif will not be used: its name ends in .tif, but the file is not a TIFF", engine.log)
+        self.assertIn("missing.tif will not be used: it is not a file", engine.log)
+
+        # Rejected photo in a saved list when every stage is recorded as finished
+        for source in ("images.json", "image_list.txt"):
+            with self.subTest(source=source):
+                project = self.project()
+                add_tiff(project)
+                engine = self.Engine(project)
+                self.start(engine)
+                cameras_path, openmvs_path = mark_stale_outputs(project)
+                plant_bad_tiff(project, "fake.tif",
+                               in_database=(source == "images.json"),
+                               in_image_list=(source == "image_list.txt"))
+                with open(os.path.join(project, FILENAME), "w") as f:
+                    json.dump({"finished": list(config.processopts), "before": None}, f)
+                self.start(engine)
+                self.assertIn("detect_features", engine.work)
+                self.assertIn("openmvs", engine.work)
+                self.assertIn("odm_postprocess", engine.work)
+                self.assertNotIn("stale", self.read(cameras_path))
+                self.assertNotIn("stale", self.read(openmvs_path))
+                self.assertNotIn("fake.tif", self.read(os.path.join(project, "images.json")))
+                self.assertNotIn("fake.tif", self.read(os.path.join(project, "opensfm", "image_list.txt")))
+                self.assertNotIn("fake.tif.features", os.listdir(os.path.join(project, "opensfm", "features")))
+                self.assertNotIn("fake.tif.tif", os.listdir(os.path.join(project, "opensfm", "undistorted", "images")))
+                self.assertIn("fake.tif will not be used: its name ends in .tif, but the file is not a TIFF", engine.log)
+
+        # Project without split history that splits on this run still checks image_list.txt
+        project = self.project()
+        engine = self.Engine(project)
+        self.start(engine)
+        with open(os.path.join(project, "image_groups.txt"), "w") as f:
+            f.write("img_0.jpg 0\nimg_1.jpg 0\nimg_2.jpg 1\nimg_3.jpg 1\n")
+        plant_bad_tiff(project, "fake.tif", in_database=False, in_image_list=True)
+        with open(os.path.join(project, "opensfm", "image_list.txt"), "a") as f:
+            f.write("/vsimem/missing.tif\n")
+        self.start(engine, "--rerun", "opensfm")
+        self.assertIn("create_submodels", engine.work)
+        self.assertNotIn("fake.tif", self.read(os.path.join(project, "opensfm", "image_list.txt")))
+        self.assertNotIn("missing.tif", self.read(os.path.join(project, "opensfm", "image_list.txt")))
+        self.assertIn("fake.tif will not be used: its name ends in .tif, but the file is not a TIFF", engine.log)
+        self.assertIn("missing.tif will not be used: it is not a file", engine.log)
+
+        # Existing OpenSfM state whose TIFF photo is a real TIFF is kept as it is
+        project = self.project()
+        add_tiff(project)
+        engine = self.Engine(project, fail_at="export_visualsfm")
+        self.assertNotEqual(engine.start(), 0)
+        os.remove(os.path.join(project, FILENAME))
+        engine.fail_at = None
+        self.start(engine)
+        self.assertNotIn("detect_features", engine.work)
+        self.assertNotIn("reconstruct", engine.work)
+        self.assertIn("good.tif.features", os.listdir(os.path.join(project, "opensfm", "features")))
+
+    def test_non_tiff_in_submodel_saved_list(self):
+        from PIL import Image
+        import piexif
+
+        def add_geotagged_tiff(project, name="good.tif"):
+            gps = {
+                piexif.GPSIFD.GPSLatitudeRef: "N",
+                piexif.GPSIFD.GPSLatitude: ((45, 1), (0, 1), (400, 100)),
+                piexif.GPSIFD.GPSLongitudeRef: "E",
+                piexif.GPSIFD.GPSLongitude: ((9, 1), (0, 1), (400, 100)),
+                piexif.GPSIFD.GPSAltitudeRef: 0,
+                piexif.GPSIFD.GPSAltitude: (100, 1),
+            }
+            exif = piexif.dump({
+                "0th": {piexif.ImageIFD.Make: "Test", piexif.ImageIFD.Model: "Camera"},
+                "Exif": {piexif.ExifIFD.DateTimeOriginal: "2026:01:01 10:00:04",
+                         piexif.ExifIFD.FocalLength: (10, 1),
+                         piexif.ExifIFD.FocalLengthIn35mmFilm: 24},
+                "GPS": gps})
+            Image.new("RGB", (64, 48), (10, 20, 30)).save(os.path.join(project, "images", name), format="TIFF", exif=exif)
+
+        def plant_submodel_bad_tiff(submodel, name="fake.tif", in_database=False):
+            path = os.path.join(submodel, "images", name)
+            Image.new("RGB", (64, 48), (10, 20, 30)).save(path, format="PNG")
+            list_path = os.path.join(submodel, "opensfm", "image_list.txt")
+            with open(list_path, "a") as f:
+                f.write("\n" + os.path.join("..", "images", name) + "\n")
+            recon_path = os.path.join(submodel, "opensfm", "reconstruction.json")
+            recon = json.loads(self.read(recon_path))
+            shot = next(iter(recon[0]["shots"].values()))
+            recon[0]["shots"][name] = dict(shot)
+            with open(recon_path, "w") as f:
+                json.dump(recon, f)
+            if in_database:
+                db_path = os.path.join(submodel, "images.json")
+                entries = json.loads(self.read(db_path))
+                entries.append(dict(entries[0], filename=name))
+                with open(db_path, "w") as f:
+                    json.dump(entries, f)
+
+        # Local split submodel started directly with a PNG named as a TIFF in its saved list and reconstruction
+        project = self.project()
+        self.start(self.Engine(project), "--split", "3")
+        submodel = os.path.join(project, "submodels", "submodel_0000")
+        plant_submodel_bad_tiff(submodel, in_database=True)
+        os.remove(os.path.join(submodel, "opensfm", "undistorted", "nominal_done.txt"))
+        engine = self.Engine(submodel)
+        self.assertNotEqual(engine.start(), 0)
+        self.assertEqual(engine.work, [])
+        self.assertIn("fake.tif will not be used: its name ends in .tif, but the file is not a TIFF", engine.log)
+        self.assertIn("Run the parent job again to rebuild the submodels", engine.log)
+        self.assertNotIn("fake.tif.tif", os.listdir(os.path.join(submodel, "opensfm", "undistorted", "images")))
+
+        # Submodel on another machine with a PNG named as a TIFF in its saved list
+        for marker in ("features/empty", "split_merge_stop_at_reconstruction.txt"):
+            with self.subTest(marker=marker):
+                remote_submodel = self.submodel_on_another_machine()
+                if marker == "split_merge_stop_at_reconstruction.txt":
+                    os.remove(os.path.join(remote_submodel, "opensfm", "features", "empty"))
+                    open(os.path.join(remote_submodel, "opensfm", marker), "w").close()
+                bad_path = os.path.join(remote_submodel, "images", "fake.tif")
+                Image.new("RGB", (64, 48), (10, 20, 30)).save(bad_path, format="PNG")
+                with open(os.path.join(remote_submodel, "opensfm", "image_list.txt"), "w") as f:
+                    f.write("../images/img_0.jpg\n../images/fake.tif\n")
+                engine = self.Engine(remote_submodel)
+                self.assertNotEqual(engine.start("--skip-report"), 0)
+                self.assertEqual(engine.work, [])
+                self.assertIn("fake.tif will not be used: its name ends in .tif, but the file is not a TIFF", engine.log)
+                self.assertIn("Run the parent job again to rebuild the submodels", engine.log)
+
+        # Split parent restarted when a submodel has a PNG named as a TIFF in its saved list and reconstruction
+        project = self.project()
+        self.start(self.Engine(project), "--split", "3")
+        submodel = os.path.join(project, "submodels", "submodel_0000")
+        plant_submodel_bad_tiff(submodel, in_database=True)
+        ortho_path = os.path.join(project, "odm_orthophoto", "odm_orthophoto.tif")
+        with open(ortho_path, "w") as f:
+            f.write("stale")
+        engine = self.Engine(project)
+        self.start(engine, "--split", "3")
+        self.assertIn("detect_features", engine.work)
+        self.assertIn("merge", engine.work)
+        self.assertNotIn("stale", self.read(ortho_path))
+        self.assertNotIn("fake.tif", self.read(os.path.join(submodel, "opensfm", "image_list.txt")))
+        self.assertNotIn("fake.tif", self.read(os.path.join(submodel, "opensfm", "reconstruction.json")))
+        self.assertNotIn("fake.tif.tif", os.listdir(os.path.join(submodel, "opensfm", "undistorted", "images")))
+        self.assertIn("fake.tif will not be used: its name ends in .tif, but the file is not a TIFF", engine.log)
+
+        # Split project whose TIFF photo is a real TIFF restarts without recomputing
+        project = self.project()
+        add_geotagged_tiff(project)
+        engine = self.Engine(project)
+        self.start(engine, "--split", "3")
+        self.assertIn("good.tif", self.read(os.path.join(project, "submodels", "submodel_0000", "opensfm", "image_list.txt")))
+        self.start(engine, "--split", "3")
+        self.assertEqual(engine.work, [])
+
+    def test_unreadable_saved_photo_lists(self):
+        import re
+
+        def write_invalid_bytes(path):
+            with open(path, "wb") as f:
+                f.write(b"\xff\xfe")
+
+        def assert_read_error(log_text, filename):
+            lines = [re.sub(r"\x1b\[[0-9;]*m", "", line) for line in log_text.splitlines()]
+            matched = [line for line in lines if line.startswith("[ERROR] Cannot read saved photo list ") and filename in line]
+            self.assertTrue(matched, log_text[-2000:])
+
+        # Standalone project: unreadable images.json (used stops, replaced succeeds)
+        project = self.project()
+        engine = self.Engine(project)
+        self.start(engine)
+        db_path = os.path.join(project, "images.json")
+        write_invalid_bytes(db_path)
+        self.assertNotEqual(engine.start("--rerun", "opensfm"), 0)
+        self.assertEqual(engine.work, [])
+        assert_read_error(engine.log, "images.json")
+        self.start(engine, "--rerun", "dataset")
+        self.assertTrue(json.loads(self.read(db_path)))
+
+        # Standalone project: unreadable opensfm/image_list.txt (replaced succeeds, including empty submodels/)
+        for with_empty_submodels in (False, True):
+            with self.subTest(case="standalone_list_replaced", empty_submodels=with_empty_submodels):
+                project = self.project()
+                engine = self.Engine(project)
+                self.start(engine)
+                if with_empty_submodels:
+                    os.makedirs(os.path.join(project, "submodels"))
+                list_path = os.path.join(project, "opensfm", "image_list.txt")
+                write_invalid_bytes(list_path)
+                self.start(engine, "--rerun", "opensfm")
+                self.assertIn("Cannot read saved photo list", engine.log)
+                self.assertIn("image_list.txt", engine.log)
+                self.assertIn("detect_features", engine.work)
+                self.assertIn("img_0.jpg", self.read(list_path))
+
+        # Standalone project: unreadable or empty opensfm/image_list.txt when a stage reads it
+        project = self.project()
+        engine = self.Engine(project, fail_at="undistort")
+        self.assertNotEqual(engine.start(), 0)
+        list_path = os.path.join(project, "opensfm", "image_list.txt")
+        engine.fail_at = None
+        for payload in (b"\xff\xfe", b"", b"\n  \t\r\n"):
+            with self.subTest(case="standalone_list_used", payload=payload):
+                with open(list_path, "wb") as f:
+                    f.write(payload)
+                self.assertNotEqual(engine.start(), 0)
+                self.assertNotIn("undistort", engine.work)
+                assert_read_error(engine.log, "image_list.txt")
+        self.start(engine, "--rerun", "opensfm")
+        self.assertIn("Cannot read saved photo list", engine.log)
+        self.assertIn("image_list.txt", engine.log)
+        self.assertIn("detect_features", engine.work)
+        self.assertIn("img_0.jpg", self.read(list_path))
+
+        # Submodel started directly: unreadable images.json (used stops, replaced succeeds)
+        project = self.project()
+        self.start(self.Engine(project), "--split", "3")
+        submodel = os.path.join(project, "submodels", "submodel_0000")
+        sub_db_path = os.path.join(submodel, "images.json")
+        write_invalid_bytes(sub_db_path)
+        sub_engine = self.Engine(submodel)
+        self.assertNotEqual(sub_engine.start(), 0)
+        self.assertEqual(sub_engine.work, [])
+        assert_read_error(sub_engine.log, "images.json")
+        self.start(sub_engine, "--rerun", "dataset")
+        self.assertTrue(json.loads(self.read(sub_db_path)))
+
+        # Submodel started directly: unreadable opensfm/image_list.txt (replaced succeeds)
+        sub_list_path = os.path.join(submodel, "opensfm", "image_list.txt")
+        write_invalid_bytes(sub_list_path)
+        self.start(sub_engine, "--rerun", "opensfm")
+        self.assertIn("Cannot read saved photo list", sub_engine.log)
+        self.assertIn("image_list.txt", sub_engine.log)
+        self.assertIn("detect_features:submodel_0000", sub_engine.work)
+        self.assertIn("img_", self.read(sub_list_path))
+
+        # Submodel started directly: unreadable opensfm/image_list.txt when a stage reads it
+        project = self.project()
+        self.assertNotEqual(self.Engine(project, fail_at="undistort").start("--split", "3"), 0)
+        submodel = os.path.join(project, "submodels", "submodel_0000")
+        sub_list_path = os.path.join(submodel, "opensfm", "image_list.txt")
+        write_invalid_bytes(sub_list_path)
+        sub_engine = self.Engine(submodel)
+        self.assertNotEqual(sub_engine.start(), 0)
+        self.assertNotIn("undistort", sub_engine.work)
+        assert_read_error(sub_engine.log, "image_list.txt")
+
     def test_failed_split_continues_with_the_finished_submodels(self):
         options = ["--split", "3"]
         reference = self.project()
