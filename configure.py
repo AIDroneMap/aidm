@@ -1873,6 +1873,62 @@ def gdal_tool_failures(tools, version, install_bin):
     return failures
 
 
+def opensfm_utf8_failures(parent, osfm_context_cls):
+    """Return a failure line if OpenSfM fails to read an accented photo name
+    from a UTF-8 image_list.txt through osfm_context_cls.run().
+
+    PACKAGE_CHECK runs this in the package's Python with a project folder
+    under a plain ASCII path so it tests the photo name in image_list.txt,
+    not a non-ASCII project path. Uses only stdlib and Pillow, which the
+    package holds. The accented name stays escaped as ASCII source."""
+    import json
+    import os
+    import tempfile
+    from PIL import Image
+
+    photo_name = "caf\u00e9.jpg"
+    width, height = 64, 48
+    expected_exif = photo_name + ".exif"
+    with tempfile.TemporaryDirectory(prefix="aidm-opensfm-utf8-", dir=parent) as probe_dir:
+        if not probe_dir.isascii():
+            return ["OpenSfM UTF-8 probe folder %s is not ASCII" % ascii(probe_dir)]
+        images_dir = os.path.join(probe_dir, "images")
+        os.makedirs(images_dir)
+        photo_path = os.path.join(images_dir, photo_name)
+        pixels = bytearray(width * height * 3)
+        for y in range(height):
+            for x in range(width):
+                i = (y * width + x) * 3
+                pixels[i] = (x * 4 + y * 3) & 255
+                pixels[i + 1] = ((x * 7) ^ (y * 11)) & 255
+                pixels[i + 2] = (x * 2 + y * 5) & 255
+        Image.frombytes("RGB", (width, height), bytes(pixels)).save(photo_path, format="JPEG")
+        with open(os.path.join(probe_dir, "image_list.txt"), "w", encoding="utf-8") as f:
+            f.write("%s\n" % photo_path)
+        with open(os.path.join(probe_dir, "config.yaml"), "w", encoding="utf-8") as f:
+            f.write("processes: 1\nuse_exif_size: no\n")
+        try:
+            osfm_context_cls(probe_dir).run("extract_metadata")
+        except Exception as e:
+            return ["OSFMContext.run('extract_metadata') with %s failed: %s: %s"
+                    % (ascii(photo_name), type(e).__name__, e)]
+        exif_dir = os.path.join(probe_dir, "exif")
+        entries = sorted(os.listdir(exif_dir)) if os.path.isdir(exif_dir) else []
+        if expected_exif not in entries:
+            return ["OpenSfM extract_metadata did not write %s (got %s)"
+                    % (ascii(expected_exif), ascii(entries))]
+        try:
+            with open(os.path.join(exif_dir, expected_exif), encoding="utf-8") as f:
+                metadata = json.load(f)
+        except Exception as e:
+            return ["cannot read %s: %s: %s" % (ascii(expected_exif), type(e).__name__, e)]
+        if metadata.get("width") != width or metadata.get("height") != height:
+            return ["OpenSfM extract_metadata for %s reported size %sx%s, expected %sx%s"
+                    % (ascii(photo_name), metadata.get("width"), metadata.get("height"), width, height)]
+    print("Ran OSFMContext.run('extract_metadata') on %s (%dx%d)" % (ascii(photo_name), width, height))
+    return []
+
+
 # Runs in the laid-out package through win32env.bat, as the task API runs
 # the engine. Its one argument is a JSON file: the engine folder, the
 # Windows folder, the build folder, the GDAL programs and the GDAL version
@@ -1961,6 +2017,7 @@ try:
             print("OSFMContext.run('unknown_command') failed as expected with %s" % e.errorCode)
     except Exception as e:
         failures.append("OSFMContext.run('unknown_command') raised %s: %s" % (type(e).__name__, e))
+    failures += opensfm_utf8_failures(os.path.dirname(sys.argv[1]), OSFMContext)
 except Exception as e:
     failures.append("cannot load the engine's runner: %s: %s" % (type(e).__name__, e))
 
@@ -2001,7 +2058,8 @@ sys.exit(1 if failures else 0)
 """
 PACKAGE_CHECK = (_PACKAGE_CHECK
                  .replace("failures = []\n", "failures = []\n\n\n" + inspect.getsource(loaded_from_outside) + "\n\n"
-                          + inspect.getsource(gdal_tool_failures) + "\n\n", 1)
+                          + inspect.getsource(gdal_tool_failures) + "\n\n"
+                          + inspect.getsource(opensfm_utf8_failures) + "\n\n", 1)
                  .replace("# SQLITE_PROBE\n", SQLITE_PROBE, 1))
 
 
