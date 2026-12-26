@@ -168,6 +168,7 @@ class TestRasters(unittest.TestCase):
             with rasterio.open(conf["FND_FILE"], "r", driver="GTiff") as src:
                 captured["crs"] = src.crs.to_epsg() if src.crs is not None else None
                 captured["transform"] = src.transform
+                captured["area_or_point"] = src.tags().get("AREA_OR_POINT")
                 captured["nodata"] = src.nodata
                 captured["tags"] = src.tags(1)
                 captured["data"] = src.read(1)
@@ -325,6 +326,68 @@ class TestRasters(unittest.TestCase):
                 np.testing.assert_array_equal(captured["data"], pixels[0])
                 self.assertFalse((captured["smaller"] == 9999).any())
                 self.assertFalse(os.path.exists(captured["dir"]))
+
+        # Conflicting sidecar position: copy matches what GDAL returns for the original
+        shifted_transform = from_origin(500010, 5000020, 2, 2)
+
+        aux_conflict = write_geo("aux_conflict.tif", crs=None, transform=expected_transform)
+        write_sidecar_aux(aux_conflict, srs="EPSG:32632", geotransform="500010, 2, 0, 5000020, 0, -2")
+        captured = {}
+        with mock.patch.object(align, "codem", self._fake_codem(captured)):
+            align.compute_alignment_matrix(laz, aux_conflict, stats)
+        self.assertEqual(captured["entries"], ["align.tif"])
+        self.assertEqual(captured["crs"], 32632)
+        self.assertEqual(captured["transform"], shifted_transform)
+        self.assertIsNone(captured["nodata"])
+        self.assertFalse(any(k.startswith("STATISTICS_") for k in captured["tags"]))
+
+        # Conflicting .aux.xml CRS and transform over embedded CRS and transform
+        aux_override_both = write_geo("aux_override_both.tif", crs="EPSG:32633", transform=expected_transform)
+        write_sidecar_aux(aux_override_both, srs="EPSG:32632", geotransform="500010, 2, 0, 5000020, 0, -2")
+        captured = {}
+        with mock.patch.object(align, "codem", self._fake_codem(captured)):
+            align.compute_alignment_matrix(laz, aux_override_both, stats)
+        self.assertEqual(captured["entries"], ["align.tif"])
+        self.assertEqual(captured["crs"], 32632)
+        self.assertEqual(captured["transform"], shifted_transform)
+
+        # .tfw against an embedded transform: embedded transform wins, matching GDAL default order
+        tfw_conflict = write_geo("tfw_conflict.tif", crs="EPSG:32632", transform=expected_transform)
+        with open(os.path.join(self.root, "tfw_conflict.tfw"), "w", encoding="utf-8") as f:
+            f.write("2.0\n0.0\n0.0\n-2.0\n500011.0\n5000019.0\n")
+        captured = {}
+        with mock.patch.object(align, "codem", self._fake_codem(captured)):
+            align.compute_alignment_matrix(laz, tfw_conflict, stats)
+        self.assertEqual(captured["entries"], ["align.tif"])
+        self.assertEqual(captured["crs"], 32632)
+        self.assertEqual(captured["transform"], expected_transform)
+
+        # Pixel-is-point with conflicting .aux.xml transform preserves the original effective transform and pixel interpretation
+        point_conflict = write_geo("point_conflict.tif", crs="EPSG:32632", transform=expected_transform)
+        with rasterio.open(point_conflict, "r+", driver="GTiff") as dst:
+            dst.update_tags(AREA_OR_POINT="Point")
+        write_sidecar_aux(point_conflict, srs="EPSG:32632", geotransform="500010, 2, 0, 5000020, 0, -2")
+        captured = {}
+        with mock.patch.object(align, "codem", self._fake_codem(captured)):
+            align.compute_alignment_matrix(laz, point_conflict, stats)
+        self.assertEqual(captured["entries"], ["align.tif"])
+        self.assertEqual(captured["crs"], 32632)
+        self.assertEqual(captured["transform"], shifted_transform)
+        self.assertEqual(captured["area_or_point"], "Area")
+
+        # Pixel-is-area vs pixel-is-point in .aux.xml: copy keeps the original effective transform
+        area_with_point_aux = write_geo("area_with_point_aux.tif", crs="EPSG:32632", transform=expected_transform)
+        with rasterio.open(area_with_point_aux, "r+", driver="GTiff") as dst:
+            dst.update_tags(AREA_OR_POINT="Area")
+        with open(area_with_point_aux + ".aux.xml", "w", encoding="utf-8") as f:
+            f.write("<PAMDataset><Metadata><MDI key=\"AREA_OR_POINT\">Point</MDI></Metadata></PAMDataset>")
+        with rasterio.open(area_with_point_aux, "r", driver="GTiff") as orig:
+            orig_transform = orig.transform
+        captured = {}
+        with mock.patch.object(align, "codem", self._fake_codem(captured)):
+            align.compute_alignment_matrix(laz, area_with_point_aux, stats)
+        self.assertEqual(captured["entries"], ["align.tif"])
+        self.assertEqual(captured["transform"], orig_transform)
 
         # Raster with no position at all fails before copying and leaves no temp dir
         bare = write_geo("bare.tif", crs=None, transform=None)

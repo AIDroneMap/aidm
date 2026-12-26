@@ -78,6 +78,7 @@ def compute_alignment_matrix(input_laz, align_file, stats_dir):
             align_transform = f.transform
             align_gcps = f.gcps
             align_rpcs = f.rpcs
+            align_area_or_point = f.tags().get('AREA_OR_POINT')
         if align_crs_obj is None or (align_transform.is_identity and not align_gcps[0] and align_rpcs is None):
             raise ValueError(
                 "Alignment raster %s has no position of its own or in a .tfw or .aux.xml file beside it."
@@ -100,20 +101,35 @@ def compute_alignment_matrix(input_laz, align_file, stats_dir):
             source_align_file = align_file
             temp_dir = tempfile.mkdtemp(prefix="aidm-align-", dir=stats_dir)
             align_file = without_overview_file(source_align_file, temp_dir)
-            # Keep CRS and transform from sidecar .tfw or .aux.xml files by writing them onto the copy
+            # Match the original's effective position by writing whatever differs onto the copy
             with rasterio.open(align_file, 'r', driver='GTiff') as f:
                 copy_crs = f.crs
                 copy_transform = f.transform
-            need_crs = copy_crs is None and align_crs_obj is not None
-            need_transform = copy_transform.is_identity and not align_transform.is_identity
-            if need_crs or need_transform:
+                copy_gcps = f.gcps
+                copy_rpcs = f.rpcs
+                copy_area_or_point = f.tags().get('AREA_OR_POINT')
+            orig_aop = "Point" if align_area_or_point == "Point" else "Area"
+            copy_aop = "Point" if copy_area_or_point == "Point" else "Area"
+            need_crs = copy_crs != align_crs_obj
+            need_aop = copy_aop != orig_aop
+            need_transform = (copy_transform != align_transform) or need_aop
+            need_gcps = align_transform.is_identity and bool(align_gcps[0]) and copy_gcps != align_gcps
+            need_rpcs = align_transform.is_identity and align_rpcs is not None and (
+                copy_rpcs is None or copy_rpcs.to_dict() != align_rpcs.to_dict()
+            )
+            if need_crs or need_transform or need_gcps or need_rpcs:
                 with rasterio.open(align_file, 'r+', driver='GTiff') as f:
                     if need_crs:
                         f.crs = align_crs_obj
-                        copy_crs = align_crs_obj
+                    if need_aop:
+                        f.update_tags(AREA_OR_POINT=orig_aop)
                     if need_transform:
                         f.transform = align_transform
-            align_crs = str(copy_crs)
+                    if need_gcps:
+                        f.gcps = align_gcps
+                    if need_rpcs:
+                        f.rpcs = align_rpcs
+            align_crs = str(align_crs_obj)
 
         log.INFO("Align CRS: %s" % align_crs)
         if input_crs != align_crs:
