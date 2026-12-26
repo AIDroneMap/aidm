@@ -11,6 +11,9 @@ from pyodm.types import TaskStatus
 
 class TestRemote(unittest.TestCase):
     def setUp(self):
+        env_patcher = mock.patch.dict(os.environ, {"AIDM_ALLOWED_CLUSTER_HOSTS": "localhost:9001"})
+        env_patcher.start()
+        self.addCleanup(env_patcher.stop)
         self.lre = LocalRemoteExecutor('http://localhost:9001')
 
         projects = []

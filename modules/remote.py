@@ -27,6 +27,9 @@ class LocalRemoteExecutor:
     network node.
     """
     def __init__(self, nodeUrl, sfm_algorithm = 'incremental', rolling_shutter = False, rerun = False, journal = None):
+        if not config.cluster_url_allowed(nodeUrl):
+            raise system.ExitException(config.cluster_host_not_allowed_message(nodeUrl))
+
         self.node = Node.from_url(nodeUrl)
         self.params = {
             'tasks': [],

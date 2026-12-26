@@ -1138,7 +1138,8 @@ class TestResume(EngineTest):
         from resume_engine import cluster
         project = self.project()
         engine = self.Engine(project, before_start=lambda: cluster(**remote))
-        self.start(engine, "--split", "3", "--sm-cluster", "http://node.example.com", *options)
+        with mock.patch.dict(os.environ, {"AIDM_ALLOWED_CLUSTER_HOSTS": "node.example.com"}):
+            self.start(engine, "--split", "3", "--sm-cluster", "http://node.example.com", *options)
         return engine, self.read(os.path.join(project, "odm_orthophoto", "odm_orthophoto.tif"))
 
     def test_each_submodel_of_a_cluster_is_corrected_once(self):
