@@ -196,7 +196,7 @@ class TestPhotoNames(unittest.TestCase):
             writer.release()
             os.rename(valid, os.path.join(self.images, "valid_é.mp4"))
 
-            self.assert_stops(names="Cannot use 1 of the videos: valid_é.mp4")
+            self.assert_stops("--rerun-all", names="Cannot use 1 of the videos: valid_é.mp4")
 
 
 if __name__ == "__main__":
