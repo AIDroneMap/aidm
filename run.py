@@ -46,6 +46,7 @@ if __name__ == '__main__':
 
     opts_json = os.path.join(args.project_path, "options.json")
     journal = RunJournal(args.project_path, config.processopts)
+    had_previous_run = os.path.isfile(opts_json) or journal.previous is not None
     split_input = journal.split_input or OSFMContext(os.path.join(args.project_path, "opensfm")).split_input()
     changed_stages = []
     auto_rerun_stage, opts_diff = find_rerun_stage(opts_json, args, config.rerun_stages, config.processopts, journal.options)
@@ -103,7 +104,7 @@ if __name__ == '__main__':
                   os.path.join(args.project_path, "submodels")]:
             rm_r(d)
 
-    app = ODMApp(args, journal, bool(opts_diff))
+    app = ODMApp(args, journal, bool(opts_diff), had_previous_run=had_previous_run)
     retcode = app.execute()
 
     if retcode == 0:

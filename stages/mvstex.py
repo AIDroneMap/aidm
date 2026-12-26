@@ -1,4 +1,4 @@
-import os, shutil
+import os, re, shutil
 
 from modules import log
 from modules import io
@@ -8,6 +8,26 @@ from modules import types
 from modules.multispectral import get_primary_band_name
 from modules.photo import find_largest_photo_dim
 from modules.objpacker import obj_pack
+
+TEXTURE_IMAGE_RE = re.compile(r"^odm_textured_model_geo_material\d+_map_Kd\..+$")
+
+
+def remove_old_textures(out_dir):
+    """Delete texture images written by an earlier run of texrecon in out_dir."""
+    if not os.path.isdir(out_dir):
+        return []
+    removed = []
+    for name in sorted(os.listdir(out_dir)):
+        if TEXTURE_IMAGE_RE.match(name):
+            path = os.path.join(out_dir, name)
+            if os.path.isfile(path):
+                os.unlink(path)
+                removed.append(name)
+    if removed:
+        label = "image" if len(removed) == 1 else "images"
+        log.INFO("Removing %d old texture %s from %s" % (len(removed), label, out_dir))
+    return removed
+
 
 class ODMMvsTexStage(types.ODM_Stage):
     writes = ["odm_texturing", "odm_texturing_25d"]
@@ -81,6 +101,8 @@ class ODMMvsTexStage(types.ODM_Stage):
 
                 if os.path.isfile(unaligned_obj):
                     os.unlink(unaligned_obj)
+
+                remove_old_textures(r['out_dir'])
 
                 # Format arguments to fit Mvs-Texturing app
                 cmd = [

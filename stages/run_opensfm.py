@@ -108,7 +108,9 @@ class ODMOpenSfMStage(types.ODM_Stage):
 
         # We now switch to a geographic CRS
         if reconstruction.is_georeferenced() and (not io.file_exists(tree.opensfm_topocentric_reconstruction) or self.rerun()):
-            octx.export_geocoords(reconstruction.georef.proj4(), reconstruction.georef.utm_offset())
+            # Ground control points take the place of the photo positions in the fit of the model
+            octx.export_geocoords(reconstruction.georef.proj4(), reconstruction.georef.utm_offset(),
+                                  photos=[] if reconstruction.has_gcp() else photos)
             shutil.move(tree.opensfm_reconstruction, tree.opensfm_topocentric_reconstruction)
             shutil.move(tree.opensfm_geocoords_reconstruction, tree.opensfm_reconstruction)
         else:
@@ -143,12 +145,14 @@ class ODMOpenSfMStage(types.ODM_Stage):
             else:
                 return image
 
+        radiometric_calibration = outputs.get('radiometric_calibration', args.radiometric_calibration)
+
         def radiometric_calibrate(shot_id, image):
             photo = reconstruction.get_photo(shot_id)
             if photo.is_thermal():
                 return thermal.dn_to_temperature(photo, image, tree.dataset_raw)
             else:
-                return multispectral.dn_to_reflectance(photo, image, use_sun_sensor=args.radiometric_calibration=="camera+sun")
+                return multispectral.dn_to_reflectance(photo, image, use_sun_sensor=radiometric_calibration == "camera+sun")
 
 
         def align_to_primary_band(shot_id, image):
@@ -173,7 +177,7 @@ class ODMOpenSfMStage(types.ODM_Stage):
             largest_photo = find_largest_photo([p for p in photos])
             undistort_pipeline.append(resize_thermal_images)
 
-        if args.radiometric_calibration != "none":
+        if radiometric_calibration != "none":
             undistort_pipeline.append(radiometric_calibrate)
         
         image_list_override = None

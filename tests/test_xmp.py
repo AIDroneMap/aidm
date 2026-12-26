@@ -1,3 +1,4 @@
+import datetime
 import io
 import math
 import os
@@ -170,9 +171,12 @@ class TestGetXmp(unittest.TestCase):
 
 XMP_NAMESPACES = (
     'xmlns:drone-dji="http://www.dji.com/drone-dji/1.0/" '
+    'xmlns:drone="http://www.dji.com/drone-dji/1.0/" '
     'xmlns:Camera="http://pix4d.com/camera/1.0/" '
     'xmlns:drone-skydio="https://www.skydio.com/drone-skydio/1.0/" '
+    'xmlns:drone-parrot="http://www.parrot.com/drone-parrot/1.0/" '
     'xmlns:tiff="http://ns.adobe.com/tiff/1.0/" '
+    'xmlns:exifEX="http://cipa.jp/exif/1.0/" '
     'xmlns:aux="http://ns.adobe.com/exif/1.0/aux/"'
 )
 
@@ -597,6 +601,56 @@ class TestXmpNormalization(unittest.TestCase):
         self.assertAlmostEqual(photo.gps_xy_stddev, 1.0)
         self.assertAlmostEqual(photo.gps_z_stddev, 2.0)
 
+    def test_exif_positioning_error_sets_accuracy(self):
+        # In meters, as a Skydio X10 writes it
+        tag = {'exifEX:GPSHPositioningError': '1500/1000'}
+        for form, block in (('attributes', (tag, {})), ('elements', ({}, tag))):
+            with self.subTest(form=form):
+                photo = load_photo(self.tmpdir.name, 'hpe.jpg', build_xmp_packet(block), make_exif('Skydio', 'X10'))
+                self.assertEqual(photo.gps_xy_stddev, 3.0)
+                self.assertIsNone(photo.gps_z_stddev)
+                self.assertEqual(photo.get_gps_dop(), (3.0, 3.0))
+
+    def test_camera_accuracy_wins_over_the_positioning_error(self):
+        tags = {'exifEX:GPSHPositioningError': '1.5', 'Camera:GPSXYAccuracy': '0.5'}
+        photo = load_photo(self.tmpdir.name, 'both.jpg', build_xmp_packet((tags, {})), make_exif('Skydio', 'X10'))
+        self.assertEqual(photo.gps_xy_stddev, 1.0)
+
+
+class TestCaptureTime(unittest.TestCase):
+    NOON = datetime.datetime(2026, 6, 1, 12, tzinfo=datetime.timezone.utc).timestamp() * 1000
+    HOUR = 3600 * 1000
+
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmpdir.cleanup)
+
+    def time(self, **tags):
+        exif = make_exif('Example', 'Example')
+        exif['Exif'] = {getattr(piexif.ExifIFD, name): value.encode() for name, value in tags.items()}
+        return load_photo(self.tmpdir.name, 'time.jpg', build_xmp_packet(({}, {})), exif).utc_time
+
+    def test_fraction_of_a_second(self):
+        for digits, milliseconds in (('02', 20), ('2', 200), ('20', 200), ('350675', 350.675), ('000000000', 0),
+                                     ('5  ', 500), ('-25', -250), ('', 0), ('  ', 0)):
+            with self.subTest(digits=digits):
+                self.assertAlmostEqual(self.time(DateTimeOriginal='2026:06:01 12:00:00', SubSecTime=digits),
+                                       self.NOON + milliseconds, places=2)
+
+    def test_time_zone_of_the_camera(self):
+        for offset, hours in (('+02:00', -2), ('-05:30', 5.5), ('+00:00', 0), ('   :  ', 0), ('', 0)):
+            with self.subTest(offset=offset):
+                self.assertEqual(self.time(DateTimeOriginal='2026:06:01 12:00:00', OffsetTimeOriginal=offset),
+                                 self.NOON + hours * self.HOUR)
+
+    def test_digitized_time_counts_without_an_original_time(self):
+        digitized = {'DateTimeDigitized': '2026:06:01 13:00:00', 'OffsetTimeDigitized': '+01:00'}
+        self.assertEqual(self.time(**digitized), self.NOON)
+        self.assertEqual(self.time(DateTimeOriginal='2026:06:01 12:00:00', **digitized), self.NOON)
+
+    def test_no_capture_time(self):
+        self.assertIsNone(self.time())
+
 
 # One place in each quadrant of the globe, and one at 90 degrees west
 PLACES = ((45.0, 9.0), (45.0, -93.0), (-33.0, 151.0), (-23.0, -46.0), (10.0, -90.0))
@@ -819,6 +873,81 @@ class TestCameraAngles(unittest.TestCase):
                     self.assertEqual((photo.yaw, photo.pitch, photo.roll), (None, None, None))
                     self.assertFalse(photo.has_opk())
                     self.assertEqual((photo.latitude, photo.longitude), PLACES[0])
+
+    def parrot(self, yaw, pitch, roll, form='elements', other={}, place=PLACES[0]):
+        # The aircraft leans and points elsewhere than its camera
+        values = {'DroneYawDegree': 200, 'DronePitchDegree': 7, 'DroneRollDegree': -5,
+                  'CameraYawDegree': yaw, 'CameraPitchDegree': pitch, 'CameraRollDegree': roll}
+        tags = {'drone-parrot:' + name: value for name, value in values.items() if value is not None}
+        gps = {piexif.GPSIFD.GPSLatitudeRef: b'N', piexif.GPSIFD.GPSLatitude: ((int(place[0]), 1), (0, 1), (0, 1)),
+               piexif.GPSIFD.GPSLongitudeRef: b'E', piexif.GPSIFD.GPSLongitude: ((int(place[1]), 1), (0, 1), (0, 1))}
+        xmp = build_xmp_packet((other, tags) if form == 'elements' else ({**other, **tags}, {}))
+        return load_photo(self.tmpdir.name, 'parrot.jpg', xmp, make_exif('Parrot', 'Anafi', gps))
+
+    def test_parrot_camera_angles(self):
+        for form in ('elements', 'attributes'):
+            for yaw, direction in ((0, NORTH), (90, EAST), (180, SOUTH), (-90, WEST)):
+                with self.subTest(form=form, yaw=yaw):
+                    photo = self.parrot(yaw, -45, 0, form)
+                    self.assertEqual((photo.yaw, photo.pitch, photo.roll), (yaw, 45, 0))
+                    self.check(photo, tilted(direction, 45))
+                    self.check(self.parrot(yaw, -90, 0, form), DOWN, direction)
+                    self.assertNotIn('opk', self.parrot(yaw, 6, 0, form).to_opensfm_exif())
+
+    def test_parrot_angles_equal_the_camera_tags(self):
+        # The two sets of angles that one photo of a Parrot Anafi carries
+        camera = self.camera(165.758133, 71.465734, 0.004861)
+        for form in ('elements', 'attributes'):
+            photo = self.parrot(165.758133, -18.534266, 0.004861, form)
+            for angle in ('omega', 'phi', 'kappa'):
+                with self.subTest(form=form, angle=angle):
+                    self.assertAlmostEqual(getattr(photo, angle), getattr(camera, angle), delta=0.02)
+
+    def test_camera_tags_win_over_the_parrot_angles(self):
+        # A Parrot Sequoia writes the Camera tags
+        photo = self.parrot(180, -80, 90, other={'Camera:Yaw': 90, 'Camera:Pitch': 45, 'Camera:Roll': 0})
+        self.assertEqual((photo.yaw, photo.pitch, photo.roll), (90, 45, 0))
+        self.check(photo, tilted(EAST, 45))
+
+    def test_unusable_parrot_angles_give_no_angles(self):
+        for form in ('elements', 'attributes'):
+            for angles in ((None, -45, 0), (90, None, 0), (90, -45, None), (90, '', 0), (90, 'unknown', 0),
+                           (90, 'nan', 0), (None, None, None)):
+                with self.subTest(form=form, angles=angles):
+                    photo = self.parrot(*angles, form)
+                    self.assertEqual((photo.yaw, photo.pitch, photo.roll), (None, None, None))
+                    self.assertFalse(photo.has_opk())
+                    self.assertEqual((photo.latitude, photo.longitude), PLACES[0])
+
+    def autel(self, prefix='drone:', make='Autel Robotics', place=PLACES[0], **changes):
+        # The tags of a photo of an Autel XT705 with firmware V0.3.0.0
+        tags = {'AbsoluteAltitude': '+513.00', 'RelativeAltitude': '+49.98', 'GimbalRollDegree': '-0.01',
+                'GimbalYawDegree': '-149.39', 'GimbalPitchDegree': '-79.97', 'FlightRollDegree': '-0.00',
+                'FlightYawDegree': '-148.96', 'FlightPitchDegree': '-13.13', 'FlightXSpeed': '-1.89',
+                'FlightYSpeed': '-1.07', 'FlightZSpeed': '+0.01', 'RtkFlag': '50', 'RtkStdLon': '0.01370',
+                'RtkStdLat': '0.01439', 'RtkStdHgt': '0.02969', **changes}
+        gps = {piexif.GPSIFD.GPSLatitudeRef: b'N', piexif.GPSIFD.GPSLatitude: ((int(place[0]), 1), (0, 1), (0, 1)),
+               piexif.GPSIFD.GPSLongitudeRef: b'E', piexif.GPSIFD.GPSLongitude: ((int(place[1]), 1), (0, 1), (0, 1))}
+        xmp = build_xmp_packet(({prefix + name: value for name, value in tags.items()}, {}))
+        return load_photo(self.tmpdir.name, 'autel.jpg', xmp, make_exif(make, 'XT705', gps))
+
+    def test_early_autel_tags_are_dji_tags(self):
+        photo = self.autel()
+        self.assertEqual((photo.yaw, photo.roll), (-149.39, -0.01))
+        self.assertAlmostEqual(photo.pitch, 10.03)
+        self.assertEqual((photo.altitude, photo.relative_altitude), (513.0, 49.98))
+        self.assertEqual((photo.speed_x, photo.speed_y, photo.speed_z), (-1.89, -1.07, 0.01))
+        self.assertAlmostEqual(photo.gps_xy_stddev, 2 * 0.01439)
+        self.assertAlmostEqual(photo.gps_z_stddev, 2 * 0.02969)
+
+        dji = snapshot(self.autel('drone-dji:', 'DJI'))
+        self.assertEqual({**snapshot(photo), 'camera_make': 'DJI'}, dji)
+
+    def test_early_autel_camera_angles(self):
+        for yaw, direction in ((0, NORTH), (90, EAST), (180, SOUTH), (-90, WEST)):
+            with self.subTest(yaw=yaw):
+                angles = {'GimbalYawDegree': yaw, 'GimbalPitchDegree': -45, 'GimbalRollDegree': 0, 'FlightYawDegree': yaw}
+                self.check(self.autel(**angles), tilted(direction, 45))
 
 
 if __name__ == '__main__':
