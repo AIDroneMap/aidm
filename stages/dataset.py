@@ -4,6 +4,7 @@ import json
 from modules import context
 from modules import image_files
 from modules import io
+from modules import multispectral
 from modules import types
 from modules.photo import PhotoCorruptedException, PhotoUnsupportedException, sanitize_band_name
 from modules import log
@@ -63,7 +64,7 @@ class ODMLoadDatasetStage(types.ODM_Stage):
         # frames.json is written after the last video frame. Without it, the
         # frames in the images folder are what a stopped extraction left there.
         images_dir = self.path("images")
-        if os.path.isdir(images_dir) and not os.path.isfile(os.path.join(images_dir, image_files.FRAMES_FILENAME)):
+        if os.path.isdir(images_dir) and image_files.listed_frames(images_dir) is None:
             for frame in image_files.video_frames(images_dir):
                 os.remove(os.path.join(images_dir, frame))
 
@@ -152,7 +153,7 @@ class ODMLoadDatasetStage(types.ODM_Stage):
             # A stop while old frames were removed leaves a list with missing files
             frames_missing = any(not os.path.isfile(os.path.join(images_dir, f)) for f in image_files.video_frames(images_dir))
             extract_again = self.rerun() or videos_changed or frames_missing
-            if not os.path.exists(frames_db_file) or extract_again:
+            if image_files.listed_frames(images_dir) is None or extract_again:
                 video_files = search_video_files(images_dir)
 
                 # If we're re-running the pipeline, and frames have been extracted during a previous run
@@ -256,7 +257,7 @@ class ODMLoadDatasetStage(types.ODM_Stage):
                     # Generate list of sky images
                     sky_images = []
                     for p in photos:
-                        if p.mask is None and (args.camera_lens in ['fisheye', 'spherical'] or p.pitch is None or (abs(p.pitch) > 20)) and (not " " in p.filename):
+                        if p.mask is None and (args.camera_lens in ['fisheye', 'spherical'] or p.camera_projection == 'spherical' or p.pitch is None or (abs(p.pitch) > 20)) and (not " " in p.filename):
                             sky_images.append({'file': os.path.join(images_dir, p.filename), 'p': p})
 
                     if len(sky_images) > 0:
@@ -402,6 +403,21 @@ class ODMLoadDatasetStage(types.ODM_Stage):
         if args.rolling_shutter and not reconstruction.is_georeferenced():
             log.WARNING("Reconstruction is not georeferenced, disabling rolling shutter correction")
             args.rolling_shutter = False
+
+        # Radiometric calibration needs thermal photos or calibration data.
+        # Keep args.radiometric_calibration as requested so options.json matches
+        # a repeated run with the same command.
+        radiometric_calibration = args.radiometric_calibration
+        if radiometric_calibration != "none":
+            use_sun_sensor = radiometric_calibration == "camera+sun"
+            if not any(multispectral.has_radiometric_calibration(p, use_sun_sensor=use_sun_sensor) for p in photos):
+                reason = ("No photo is thermal or carries irradiance, a sun sensor value with a position, "
+                          "or calibration coefficients"
+                          if use_sun_sensor else
+                          "No photo is thermal or carries irradiance or calibration coefficients")
+                log.WARNING("%s, disabling --radiometric-calibration %s" % (reason, radiometric_calibration))
+                radiometric_calibration = "none"
+        outputs['radiometric_calibration'] = radiometric_calibration
         
         # GPS Z offset
         if 'gps_z_offset_is_set' in args:

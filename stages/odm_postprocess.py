@@ -39,7 +39,7 @@ class ODMPostProcess(types.ODM_Stage):
                     log.WARNING(str(e))
 
         if getattr(args, '3d_tiles'):
-            build_3dtiles(args, tree, reconstruction, self.rerun())
+            build_3dtiles(args, tree, reconstruction, self.rerun(), split=outputs['large'])
 
         if args.copy_to:
             # The copies lie outside the project, so they stay until there are

@@ -22,7 +22,7 @@
 #                                          hash list (scripts/golden-compare.py)
 #
 # Examples:
-#   scripts/smoke-test.sh engine ghcr.io/aidronemap/aidm:0.3.0
+#   scripts/smoke-test.sh engine ghcr.io/aidronemap/aidm:0.4.0
 #   scripts/smoke-test.sh api ghcr.io/aidronemap/aidm-api:2.5.0
 #
 # Environment:
@@ -180,14 +180,42 @@ IMAGES_DIR="$WORK/project/images"
 
 # Download the zip at URL $1 once, into a folder named after its SHA-256 $2,
 # and check its SHA-256 on every run. Sets DOWNLOADED to its path.
+# Retries any refused or failed download with waits up to 60 seconds and stops
+# starting new attempts or waiting once 360 seconds have passed, so retries
+# fit inside the 15 minute Golden comparison step of
+# .github/workflows/release.yml. An active transfer is not cut by that limit;
+# --speed-time 60 --speed-limit 1 ends a stalled one.
 download() {
     local url="$1" sha256="$2" zip
     zip="$CACHE/$sha256/${url##*/}"
     if [ ! -f "$zip" ]; then
         log "Downloading ${url##*/} to $(dirname "$zip")"
         mkdir -p "$(dirname "$zip")"
-        curl -fsSL --retry 3 -o "$zip.tmp" "$url"
-        mv "$zip.tmp" "$zip"
+        local delays=(10 20 40 60 60 60 60)
+        local deadline=$((SECONDS + 360))
+        local delay tmp reason=""
+        for delay in 0 "${delays[@]}"; do
+            if [ "$delay" -gt 0 ]; then
+                if [ "$((SECONDS + delay))" -ge "$deadline" ]; then
+                    break
+                fi
+                log "Trying ${url##*/} again in $delay seconds"
+                sleep "$delay"
+            fi
+            if [ "$SECONDS" -ge "$deadline" ]; then
+                break
+            fi
+            tmp=$(mktemp "$zip.tmp.XXXXXX")
+            if reason=$(curl -fsSL --connect-timeout 30 --speed-time 60 --speed-limit 1 -o "$tmp" "$url" 2>&1); then
+                mv "$tmp" "$zip"
+                break
+            fi
+            rm -f "$tmp"
+            log "Download of $url failed: $reason"
+        done
+        if [ ! -f "$zip" ]; then
+            fail "could not download $url: $reason"
+        fi
     fi
 
     local sum
