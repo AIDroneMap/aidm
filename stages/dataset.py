@@ -63,7 +63,7 @@ class ODMLoadDatasetStage(types.ODM_Stage):
         # frames.json is written after the last video frame. Without it, the
         # frames in the images folder are what a stopped extraction left there.
         images_dir = self.path("images")
-        if os.path.isdir(images_dir) and not os.path.isfile(os.path.join(images_dir, image_files.FRAMES_FILENAME)):
+        if os.path.isdir(images_dir) and image_files.listed_frames(images_dir) is None:
             for frame in image_files.video_frames(images_dir):
                 os.remove(os.path.join(images_dir, frame))
 
@@ -152,7 +152,7 @@ class ODMLoadDatasetStage(types.ODM_Stage):
             # A stop while old frames were removed leaves a list with missing files
             frames_missing = any(not os.path.isfile(os.path.join(images_dir, f)) for f in image_files.video_frames(images_dir))
             extract_again = self.rerun() or videos_changed or frames_missing
-            if not os.path.exists(frames_db_file) or extract_again:
+            if image_files.listed_frames(images_dir) is None or extract_again:
                 video_files = search_video_files(images_dir)
 
                 # If we're re-running the pipeline, and frames have been extracted during a previous run
