@@ -456,9 +456,10 @@ def config(argv=None, parser=None):
                     metavar='<string>',
                     action=StoreValue,
                     default='medium',
-                    choices=['ultra', 'high', 'medium', 'low', 'lowest'],
+                    choices=['ultra-plus', 'ultra', 'high', 'medium', 'low', 'lowest'],
                     help=('Set point cloud quality. Higher quality generates better, denser point clouds, but requires more memory and takes longer. Each step up in quality increases processing time roughly by a factor of 4x. '
                         'If any image is above 42 megapixels, the engine halves the target resolution of the chosen quality for all images before applying size limits. '
+                        'With ultra-plus, the engine skips that halving, doubling the nominal target resolution and giving four times the nominal target pixel count of ultra before GSD sizing and downsampling rounding. '
                         'Can be one of: %(choices)s. Default: '
                         '%(default)s'))
 

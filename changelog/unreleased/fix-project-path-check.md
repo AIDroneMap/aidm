@@ -1,1 +1,0 @@
-- A project folder or configured submodel folder whose path the shell would change stops the run with a message naming the path and character, before writing files or starting reconstruction. Band names read back from `images.json` are cleaned with the same function used when reading an image (#243). Evidence: `tests/test_user_text.py` and `tests/test_photo.py`.
