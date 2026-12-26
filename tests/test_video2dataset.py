@@ -593,7 +593,7 @@ class TestVideoContainerCheck(unittest.TestCase):
                 with mock.patch("modules.video.video2dataset.get_ffmpeg", return_value=script):
                     extract_subtitles(video, overwrite=True)
                 srt = os.path.join(sub_dir, os.path.splitext(name)[0] + ".srt")
-                self.assertEqual(os.listdir(sub_dir), sorted([name, os.path.basename(srt)]))
+                self.assertEqual(sorted(os.listdir(sub_dir)), sorted([name, os.path.basename(srt)]))
                 with open(srt, "rb") as f:
                     self.assertEqual(f.read(), expected_srt)
 
