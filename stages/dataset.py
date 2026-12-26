@@ -230,7 +230,14 @@ class ODMLoadDatasetStage(types.ODM_Stage):
                 if len(video_files) > 0:
                     # The frames take the name of their video. A video that cannot be read gives none.
                     if opens_photos_by_name(args):
-                        check_names([os.path.basename(f) for f in video_files if get_video_info(f).total_frames > 0], "videos")
+                        readable = []
+                        for f in video_files:
+                            try:
+                                if get_video_info(f).total_frames > 0:
+                                    readable.append(os.path.basename(f))
+                            except ValueError:
+                                pass
+                        check_names(readable, "videos")
 
                     log.INFO("Found video files (%s), extracting frames" % len(video_files))
 

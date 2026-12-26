@@ -145,8 +145,8 @@ class TestPhotoNames(unittest.TestCase):
         import cv2
         import numpy as np
 
-        video = os.path.join(self.tmp, "video.avi")
-        writer = cv2.VideoWriter(video, cv2.VideoWriter_fourcc(*"MJPG"), 10, (64, 48))
+        video = os.path.join(self.tmp, "video.mp4")
+        writer = cv2.VideoWriter(video, cv2.VideoWriter_fourcc(*"mp4v"), 10, (64, 48))
         for i in range(5):
             writer.write(np.full((48, 64, 3), i * 40, dtype=np.uint8))
         writer.release()
