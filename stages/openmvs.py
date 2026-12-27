@@ -140,6 +140,9 @@ class ODMOpenMVSStage(types.ODM_Stage):
 
                 config = [
                     "--sub-scene-area 660000", # 8000
+                    # Without a region of interest, as in a survey that looks straight down, OpenMVS
+                    # puts the boxes of the sub-scenes in the wrong place and crops their points away
+                    "--estimate-roi 1",
                     "--max-threads %s" % args.max_concurrency,
                     '-w "%s"' % depthmaps_dir, 
                     "-v 0",
@@ -155,6 +158,9 @@ class ODMOpenMVSStage(types.ODM_Stage):
                 log.INFO("Fusing depthmaps for %s scenes" % len(scene_files))
                 
                 scene_ply_files = []
+
+                # The sub-scenes set --geometric-iters themselves, and OpenMVS refuses an option given twice
+                subscene_extra_config = [c for c in extra_config if not c.startswith("--geometric-iters")]
 
                 for sf in scene_files:
                     p, _ = os.path.splitext(sf)
@@ -181,7 +187,7 @@ class ODMOpenMVSStage(types.ODM_Stage):
                         ]
 
                         try:
-                            system.run('"%s" "%s" %s' % (context.omvs_densify_path, sf, ' '.join(config + gpu_config + extra_config)))
+                            system.run('"%s" "%s" %s' % (context.omvs_densify_path, sf, ' '.join(config + gpu_config + subscene_extra_config)))
                         except:
                             log.WARNING("Sub-scene %s could not be reconstructed, skipping..." % sf)
 
@@ -192,6 +198,11 @@ class ODMOpenMVSStage(types.ODM_Stage):
                             # Filter
                             if args.pc_filter > 0:
                                 system.run('"%s" "%s" --filter-point-cloud %s -v 0 --archive-type 3 %s' % (context.omvs_densify_path, scene_dense_mvs, filter_point_th, ' '.join(gpu_config)))
+
+                                # OpenMVS writes no PLY when no point is left
+                                if not io.file_exists(scene_ply):
+                                    scene_ply_files.pop()
+                                    log.WARNING("The filter left no points in sub-scene %s, skipping..." % sf)
                             else:
                                 # Just rename
                                 log.INFO("Skipped filtering, %s --> %s" % (scene_ply_unfiltered, scene_ply))
@@ -202,7 +213,9 @@ class ODMOpenMVSStage(types.ODM_Stage):
                 # Merge
                 log.INFO("Merging %s scene files" % len(scene_ply_files))
                 if len(scene_ply_files) == 0:
-                    raise system.ExitException("Could not compute dense point cloud (no PLY files available).")
+                    raise system.ExitException("The dense point cloud has no points: none of its %s sub-scenes has any. "
+                        "The images were processed in sub-scenes to save memory. Process them again on a machine with more memory "
+                        "and without the environment variable ODX_LOW_MEMORY, or with a lower --pc-quality." % len(scene_files))
                 if len(scene_ply_files) == 1:
                     # Simply rename
                     os.replace(scene_ply_files[0], tree.openmvs_model)
