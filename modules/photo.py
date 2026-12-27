@@ -28,6 +28,10 @@ MIN_ANGLE_BELOW_HORIZON = 5
 projections = ['perspective', 'fisheye', 'fisheye_opencv', 'brown', 'dual', 'equirectangular', 'spherical']
 
 
+def default_gps_dop(gps_accuracy):
+    """Return the horizontal and the vertical accuracy of a photo for which none is known"""
+    return (gps_accuracy, gps_accuracy * 3)
+
 def sanitize_band_name(name):
     """Keep only ASCII letters and digits in a band name used in folder paths."""
     return re.sub('[^A-Za-z0-9]+', '', name)
@@ -316,7 +320,13 @@ class ODM_Photo:
     def set_mask(self, mask):
         self.mask = mask
 
-    def update_with_geo_entry(self, geo_entry):
+    def update_with_geo_entry(self, geo_entry, gps_accuracy=10.0):
+        """
+        Take the position, and what else the entry gives, from a geolocation file.
+
+        When the entry gives one of the two accuracies, the other one comes from
+        the metadata of the photo, or from the default for gps_accuracy.
+        """
         self.latitude = geo_entry.y
         self.longitude = geo_entry.x
         self.altitude = geo_entry.z
@@ -328,8 +338,18 @@ class ODM_Photo:
             self.dls_yaw = geo_entry.yaw
             self.dls_pitch = geo_entry.pitch
             self.dls_roll = geo_entry.roll
-        self.gps_xy_stddev = geo_entry.horizontal_accuracy
-        self.gps_z_stddev = geo_entry.vertical_accuracy
+
+        def own_or(own, default):
+            return own if own is not None and 0 < own < math.inf else default
+
+        xy, z = geo_entry.horizontal_accuracy, geo_entry.vertical_accuracy
+        default_xy, default_z = default_gps_dop(gps_accuracy)
+        if xy is None and z is not None and z > 0:
+            xy = own_or(self.gps_xy_stddev, default_xy)
+        elif z is None and xy is not None and xy > 0:
+            z = own_or(self.gps_z_stddev, default_z)
+        self.gps_xy_stddev = xy
+        self.gps_z_stddev = z
         self.drop_position_without_fix()
 
     def drop_position_without_fix(self):
@@ -1161,7 +1181,7 @@ class ODM_Photo:
 
             dop = self.get_gps_dop()
             if dop is None:
-                dop = [gps_accuracy, gps_accuracy * 3]
+                dop = default_gps_dop(gps_accuracy)
             
             gps['latitude_std'] = dop[0]
             gps['longitude_std'] = dop[0]
