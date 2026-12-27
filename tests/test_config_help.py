@@ -14,6 +14,10 @@ EXPECTED_ULTRA_PLUS_SENTENCE = (
     "target resolution and giving four times the nominal target pixel count "
     "of ultra before GSD sizing and downsampling rounding."
 )
+EXPECTED_GCP_SENTENCE = (
+    "The heights (geo_z) are read as meters, also when the coordinate system "
+    "is in feet, so give them in meters."
+)
 
 
 def option_help(help_text, option):
@@ -48,6 +52,12 @@ class TestConfigHelp(unittest.TestCase):
         )
         self.assertIn("ultra-plus", pc_section, "--pc-quality")
         self.assertIn("Default: medium", pc_section, "--pc-quality")
+
+    def test_gcp_help_names_the_unit_of_the_heights(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
+            config.config(["--help"])
+        self.assertIn(EXPECTED_GCP_SENTENCE, option_help(out.getvalue(), "--gcp"))
 
 
 if __name__ == "__main__":
