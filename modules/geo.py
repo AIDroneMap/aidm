@@ -32,6 +32,8 @@ class GeoFile:
                         filename = parts[0]
                         x, y = [float(p) for p in parts[1:3]]
                         z = float(parts[3]) if len(parts) >= 4 else None
+                        if z is not None and math.isnan(z):
+                            z = None # Not given, and PROJ can lose x and y with it
                         self.positions[filename] = (x, y)
 
                         # Always convert coordinates to WGS84

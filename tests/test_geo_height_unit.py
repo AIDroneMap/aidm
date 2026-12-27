@@ -1,7 +1,10 @@
 """
-What the log says about the heights in a geo.txt whose coordinate system has
-another unit than the meter. The photos are small images with invented metadata.
+What a job does with the heights in a geo.txt: what the log says when the
+coordinate system has another unit than the meter, and that a height of nan is
+a height that was left out. The photos are small images with invented metadata.
 """
+import contextlib
+import io
 import os
 import re
 import unittest
@@ -10,6 +13,7 @@ from test_gcp import HEIGHT_UNITS
 from test_photos_without_position import PhotosTestCase
 
 WARNING = re.compile(r"The coordinate system of the image geolocation file .*? as they are\.")
+NO_HEIGHT = re.compile(r"\d+ of \d+ photos have a position but no height: .*|No photo with a position has a height.*")
 
 
 class TestGeoHeightUnit(PhotosTestCase):
@@ -52,6 +56,44 @@ class TestGeoHeightUnit(PhotosTestCase):
         os.makedirs(self.images)
         _, warnings = self.load_with_geo_file("EPSG:2251", ["a.jpg 26607463.84 -26474.59 330.5"])
         self.assertEqual(warnings, [])
+
+
+class TestNanHeight(PhotosTestCase):
+    NAMES = ("a.jpg", "b.jpg", "c.jpg")
+
+    def job(self, header, lines):
+        """Write the OpenSfM project. Returns the photos, what OpenSfM reads, and the warnings about heights"""
+        self.new_project()
+        for name in self.NAMES:
+            self.photo(name)
+        with open(os.path.join(self.project, "geo.txt"), "w") as f:
+            f.write("\n".join([header] + lines) + "\n")
+
+        log = io.StringIO()
+        with contextlib.redirect_stdout(log):
+            reconstruction, _ = self.set_up_opensfm()
+        files = [self.read("opensfm", "exif", name + ".exif") for name in self.NAMES]
+        files += [self.read("opensfm", "config.yaml"), self.read("opensfm", "reference_lla.json"),
+                  self.read("odm_georeferencing", "coords.txt")]
+        return reconstruction.photos, files, NO_HEIGHT.findall(log.getvalue())
+
+    def test_nan_is_a_height_left_out(self):
+        for name, (header, points, _, _) in HEIGHT_UNITS.items():
+            a, b = [p.rsplit(" ", 1)[0] for p in points]
+            for case, lines, without_height in (
+                    ("one photo", ["a.jpg %s{0}" % a, "b.jpg " + points[1], "c.jpg " + points[0]], 1),
+                    ("every photo", ["a.jpg %s{0}" % a, "b.jpg %s{0}" % b, "c.jpg %s{0}" % a], 3)):
+                with self.subTest(name, case=case):
+                    _, expected_files, expected_warnings = self.job(header, [line.format("") for line in lines])
+                    photos, files, warnings = self.job(header, [line.format(" nan") for line in lines])
+
+                    self.assertEqual([p.altitude for p in photos].count(None), without_height)
+                    for photo in photos:
+                        self.assertAlmostEqual(photo.latitude, 44.702, delta=0.002)
+                        self.assertAlmostEqual(photo.longitude, -85.612, delta=0.002)
+                    self.assertEqual(files, expected_files)
+                    self.assertEqual(warnings, expected_warnings)
+                    self.assertEqual(len(warnings), 1)
 
 
 if __name__ == "__main__":
