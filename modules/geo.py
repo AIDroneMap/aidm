@@ -135,11 +135,11 @@ class GeoFile:
         if gps_accuracy is not None:
             horizontal, vertical = default_gps_dop(gps_accuracy)
             messages[self.HORIZONTAL] = (
-                "%s photos have a vertical accuracy in the image geolocation file, but no horizontal one. For the "
-                "horizontal one the photo's own metadata counts, or {:g} m without it.").format(horizontal)
+                "%s photos have a vertical accuracy in the image geolocation file, but no horizontal one. The "
+                "horizontal one counts as {:g} m.").format(horizontal)
             messages[self.VERTICAL] = (
-                "%s photos have a horizontal accuracy in the image geolocation file, but no vertical one. For the "
-                "vertical one the photo's own metadata counts, or {:g} m without it.").format(vertical)
+                "%s photos have a horizontal accuracy in the image geolocation file, but no vertical one. The "
+                "vertical one counts as {:g} m.").format(vertical)
             messages[self.ACCURACIES] = (
                 "The accuracies of %s photos in the image geolocation file are not used as given, because one of the two "
                 "is not a number above 0. After a horizontal one above 0, a negative vertical one counts as the same "

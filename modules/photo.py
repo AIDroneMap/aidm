@@ -324,8 +324,9 @@ class ODM_Photo:
         """
         Take the position, and what else the entry gives, from a geolocation file.
 
-        When the entry gives one of the two accuracies, the other one comes from
-        the metadata of the photo, or from the default for gps_accuracy.
+        When the entry gives one of the two accuracies, the other one is the
+        default for gps_accuracy. The photo states its own accuracy for the
+        position that the entry replaces, so that one does not count.
         """
         self.latitude = geo_entry.y
         self.longitude = geo_entry.x
@@ -339,15 +340,12 @@ class ODM_Photo:
             self.dls_pitch = geo_entry.pitch
             self.dls_roll = geo_entry.roll
 
-        def own_or(own, default):
-            return own if own is not None and 0 < own < math.inf else default
-
         xy, z = geo_entry.horizontal_accuracy, geo_entry.vertical_accuracy
         default_xy, default_z = default_gps_dop(gps_accuracy)
         if xy is None and z is not None and z > 0:
-            xy = own_or(self.gps_xy_stddev, default_xy)
+            xy = default_xy
         elif z is None and xy is not None and xy > 0:
-            z = own_or(self.gps_z_stddev, default_z)
+            z = default_z
         self.gps_xy_stddev = xy
         self.gps_z_stddev = z
         self.drop_position_without_fix()
