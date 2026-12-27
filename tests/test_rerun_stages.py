@@ -43,6 +43,7 @@ class TestRerunStages(unittest.TestCase):
             'smrf_slope': 'odm_georeferencing',
             'smrf_threshold': 'odm_georeferencing',
             'smrf_window': 'odm_georeferencing',
+            'force_gps': 'dataset',
             'no_gpu': 'opensfm',
             'report_units': 'opensfm',
         }

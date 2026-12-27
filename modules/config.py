@@ -37,7 +37,7 @@ rerun_stages = {
     'fast_orthophoto': 'odm_filterpoints',
     'feature_quality': 'opensfm',
     'feature_type': 'opensfm',
-    'force_gps': 'opensfm',
+    'force_gps': 'dataset',
     'gcp': 'dataset',
     'geo': 'dataset',
     'gltf': 'odm_postprocess',

@@ -4,7 +4,13 @@ import math
 import json
 from modules import log
 from modules import location
+from modules import system
 from pyproj import CRS
+
+# Control points with a height that hold the model without the GPS positions
+MIN_POINTS_WITH_HEIGHT = 3
+# Points that a message names before it only counts
+MAX_NAMES = 5
 
 def fromFile(imgName):
     return imgName.replace("%20", " ")
@@ -167,6 +173,37 @@ class GCPFile:
 
         return gcp_file_output
 
+    def leave_out_points_without_height(self, filenames):
+        """
+        Forget the control points that have no height. The file does not change.
+        OpenSfM fits such a point as if it were at height 0, which tilts the
+        model, unless the GPS positions of the photos hold it too. Checkpoints
+        stay, because the model is not fitted to them.
+        :param filenames photos of the job, points on other images do not count
+        """
+        with_height, without_height = {}, {}
+        for entry in self.iter_entries():
+            if entry.filename in filenames and not entry.is_checkpoint():
+                points = without_height if math.isnan(entry.z) else with_height
+                points[entry.coords_key()] = entry
+        if not without_height:
+            return
+
+        names = ", ".join(entry.name() for entry in list(without_height.values())[:MAX_NAMES])
+        if len(without_height) > MAX_NAMES:
+            names += " and %s more" % (len(without_height) - MAX_NAMES)
+
+        if len(with_height) < MIN_POINTS_WITH_HEIGHT:
+            raise system.ExitException(
+                "Control points without a height in the GCP file: %s (%s). Control points with a height: %s, and the "
+                "job needs at least %s. Give the missing heights, take the points without a height out of the file, "
+                "or use --force-gps." % (len(without_height), names, len(with_height), MIN_POINTS_WITH_HEIGHT))
+
+        log.WARNING("Control points without a height are left out: %s (%s). To use them, give their heights or use "
+                    "--force-gps." % (len(without_height), names))
+        self.entries = [line for line, entry in zip(self.entries, self.iter_entries())
+                        if entry.is_checkpoint() or not math.isnan(entry.z)]
+
     def warn_about_height_unit(self, filenames):
         """
         Warn when the coordinate system has a unit other than the meter, but
@@ -324,6 +361,10 @@ class GCPEntry:
     def coords_key(self):
         return "{} {} {}".format(self.x, self.y, self.z)
     
+    def name(self):
+        """The name in the file, or the position of a point without one"""
+        return self.extras.split()[0] if self.extras else "%s %s" % (self.x, self.y)
+
     def is_checkpoint(self):
         return self.extras.upper().startswith("CHK-")
 

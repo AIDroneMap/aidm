@@ -202,13 +202,16 @@ class ODM_Reconstruction(object):
         self.photos = [p for p in self.photos if p.filename not in left_out]
         return len(left_out)
 
-    def georeference_with_gcp(self, gcp_file, output_coords_file, output_gcp_file, output_model_txt_geo, rerun=False):
+    def georeference_with_gcp(self, gcp_file, output_coords_file, output_gcp_file, output_model_txt_geo, rerun=False, force_gps=False):
         if not io.file_exists(output_coords_file) or not io.file_exists(output_gcp_file) or rerun:
             gcp = GCPFile(gcp_file)
             if gcp.exists():
                 if gcp.entries_count() == 0:
                     raise RuntimeError("This GCP file does not have any entries. Are the entries entered in the proper format?")
                 
+                if not force_gps:
+                    gcp.leave_out_points_without_height({p.filename for p in self.photos})
+
                 gcp.check_entries()
 
                 # Convert GCP file to a UTM projection since the rest of the pipeline

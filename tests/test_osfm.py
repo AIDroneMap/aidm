@@ -1,13 +1,103 @@
 import json
+import math
 import os
 import tempfile
 import unittest
 from types import SimpleNamespace
+from unittest import mock
+
+import numpy as np
+from opensfm import stats as opensfm_stats
 from pyproj import CRS
 from modules.gcp import GCPFile
 from modules.osfm import OSFMContext, get_submodel_argv, get_submodel_args_dict
 from modules import config, location
 from modules.types import ODM_GeoRef, ODM_Reconstruction
+
+AXES = ["x", "y", "z"]
+
+
+class TestErrorsOfMissingHeights(unittest.TestCase):
+    """A control point without a height has no height error in the statistics and in the report"""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.octx = OSFMContext(os.path.join(tmp.name, "opensfm"))
+        os.makedirs(self.octx.path("stats"))
+        self.stats_path = self.octx.path("stats", "stats.json")
+
+    def opensfm_statistics(self, points):
+        """What OpenSfM writes. points: (name, role, has a height, error or None)"""
+        details = [{"id": name, "role": role, "coordinates": [0.0, 0.0, 0.0],
+                    "error": None if error is None else dict(zip(AXES, error))} for name, role, _, error in points]
+
+        def of(roles):
+            errors = [error for _, role, _, error in points if error is not None and role in roles]
+            return opensfm_stats._gps_gcp_opk_errors_stats(np.array(errors), AXES)
+
+        return {"gcp_errors": dict(of(("gcp", "checkpoint")), details=details, gcp_only=of(("gcp",)),
+                                   cp_only=of(("checkpoint",)), coordinate_system="WGS84"),
+                "3d_errors": {"le90": 1.0}}
+
+    def export(self, points):
+        """Run export_stats twice, as a job that starts again does. Returns the statistics and the text before"""
+        with open(self.octx.path("ground_control_points.json"), "w") as f:
+            json.dump({"points": [{"id": name, "position": {"altitude": 1.0} if height else {}}
+                                  for name, _, height, _ in points]}, f)
+        before = json.dumps(self.opensfm_statistics(points), indent=4)
+
+        def compute_statistics(command):
+            with open(self.stats_path, "w") as f:
+                f.write(before)
+
+        with mock.patch.object(self.octx, "run", side_effect=compute_statistics):
+            self.octx.export_stats()
+            with open(self.stats_path) as f:
+                after = f.read()
+            self.octx.export_stats()
+        with open(self.stats_path) as f:
+            self.assertEqual(f.read(), after)
+        return after, before
+
+    def test_height_errors_count_only_points_with_a_height(self):
+        points = [("low", "gcp", False, (3.0, 4.0, 340.0)), ("p1", "gcp", True, (0.1, 0.2, 0.3)),
+                  ("p2", "gcp", True, (-0.2, 0.1, 0.5)), ("unseen", "gcp", False, None),
+                  ("CHK-1", "checkpoint", False, (0.5, 0.5, 341.0))]
+        gcp_errors = json.loads(self.export(points)[0])["gcp_errors"]
+
+        self.assertEqual([d["error"] and d["error"]["z"] for d in gcp_errors["details"]], [None, 0.3, 0.5, None, None])
+        self.assertEqual(gcp_errors["details"][0]["error"]["x"], 3.0)
+        for block, height_mean, average in (
+                (gcp_errors, 0.4, (5.0 + math.sqrt(0.14) + math.sqrt(0.30) + math.sqrt(0.5)) / 4),
+                (gcp_errors["gcp_only"], 0.4, (5.0 + math.sqrt(0.14) + math.sqrt(0.30)) / 3)):
+            self.assertAlmostEqual(block["mean"]["z"], height_mean)
+            self.assertAlmostEqual(block["std"]["z"], 0.1)
+            self.assertAlmostEqual(block["error"]["z"], math.sqrt(0.17))
+            self.assertAlmostEqual(block["le90"], 0.5)
+            self.assertAlmostEqual(block["average_error"], average)
+            self.assertAlmostEqual(block["ce90"], 5.0)
+        self.assertAlmostEqual(gcp_errors["gcp_only"]["mean"]["x"], 2.9 / 3)
+        self.assertEqual([gcp_errors["cp_only"][key]["z"] for key in ("mean", "std", "error")], [None] * 3)
+        self.assertIsNone(gcp_errors["cp_only"]["le90"])
+        self.assertAlmostEqual(gcp_errors["cp_only"]["average_error"], math.sqrt(0.5))
+
+    def test_statistics_stay_the_same_when_every_point_has_a_height(self):
+        after, before = self.export([("p1", "gcp", True, (0.1, 0.2, 0.3)), ("CHK-1", "checkpoint", True, (0.2, 0.2, 0.2))])
+        self.assertEqual(after, before)
+
+    def test_report_can_be_written_without_any_height(self):
+        stats = json.loads(self.export([("low", "gcp", False, (3.0, 4.0, 340.0)), ("p1", "gcp", True, None)])[0])
+        stats["gps_errors"] = {}
+        with mock.patch("modules.osfm.report.Report") as report, mock.patch.object(self.octx, "_open_dataset"):
+            self.octx.export_report(self.octx.path("report.pdf"), stats)
+        given = report.call_args.args[1]
+        self.assertTrue(math.isnan(given["gcp_errors"]["details"][0]["error"]["z"]))
+        self.assertIsNone(given["gcp_errors"]["details"][1]["error"])
+        self.assertTrue(math.isnan(given["gcp_errors"]["gcp_only"]["mean"]["z"]))
+        self.assertTrue(math.isnan(given["gcp_errors"]["le90"]))
+        self.assertIsNone(stats["gcp_errors"]["le90"])
+
 
 class TestOSFM(unittest.TestCase):
     def setUp(self):
