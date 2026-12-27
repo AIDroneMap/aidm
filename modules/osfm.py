@@ -794,6 +794,35 @@ class OSFMContext:
             self.run("compute_statistics --diagram_max_points 100000")
         else:
             log.WARNING("Found existing reconstruction stats %s" % stats_path)
+        self.clear_errors_of_missing_heights(stats_path)
+
+    def clear_errors_of_missing_heights(self, stats_path):
+        """
+        Take the height errors of ground control points without a height out of
+        the statistics. OpenSfM compares such a point with height 0.
+        """
+        gcp_path = self.path("ground_control_points.json")
+        if not os.path.exists(gcp_path) or not os.path.exists(stats_path):
+            return
+        with open(gcp_path) as f:
+            without_height = {p["id"] for p in json.load(f)["points"] if "altitude" not in p["position"]}
+        if not without_height:
+            return
+
+        with open(stats_path) as f:
+            stats = json.load(f)
+        gcp_errors = stats.get("gcp_errors", {})
+        measured = [d for d in gcp_errors.get("details", []) if d["error"] is not None]
+        wrong = [d for d in measured if d["id"] in without_height and d["error"]["z"] is not None]
+        if not wrong:
+            return
+
+        for detail in wrong:
+            detail["error"]["z"] = None
+        gcp_errors.update(gcp_error_stats(measured))
+        for key, role in (("gcp_only", "gcp"), ("cp_only", "checkpoint")):
+            gcp_errors[key] = gcp_error_stats([d for d in measured if d["role"] == role])
+        write_atomic(stats_path, json.dumps(stats))
 
     def export_report(self, report_path, odm_stats, rerun=False):
         log.INFO("Exporting report to %s" % report_path)
@@ -801,7 +830,7 @@ class OSFMContext:
         osfm_report_path = self.path("stats", "report.pdf")
         if not os.path.exists(report_path) or rerun:
             data = self._open_dataset()
-            pdf_report = report.Report(data, odm_stats)
+            pdf_report = report.Report(data, dict(odm_stats, gcp_errors=missing_heights_as_nan(odm_stats.get("gcp_errors", {}))))
             pdf_report.generate_report()
             pdf_report.save_report("report.pdf")
             
@@ -926,6 +955,35 @@ class OSFMContext:
 
     def name(self):
         return os.path.basename(os.path.abspath(self.path("..")))
+
+def gcp_error_stats(details):
+    """
+    The statistics that OpenSfM gives for the errors of ground control points,
+    with those of the height only from points that have one, None without any
+    :param details points of the OpenSfM statistics, with z None where the height is missing
+    """
+    if not details:
+        return {}
+    from opensfm.stats import _gps_gcp_opk_errors_stats as error_stats # It loads matplotlib
+
+    axes = ["x", "y", "z"]
+    has_height = [d["error"]["z"] is not None for d in details]
+    errors = np.array([[d["error"][axis] or 0.0 for axis in axes] for d in details])
+    stats = error_stats(errors, axes)
+    of_heights = error_stats(errors[has_height], axes)
+    for key in ("mean", "std", "error"):
+        stats[key]["z"] = of_heights[key]["z"] if of_heights else None
+    stats["le90"] = of_heights["le90"] if of_heights else None
+    return stats
+
+def missing_heights_as_nan(gcp_errors):
+    """The report writes every error as a number, and a missing one as nan"""
+    if isinstance(gcp_errors, dict):
+        return {k: float("nan") if v is None and k in ("z", "le90") else missing_heights_as_nan(v)
+                for k, v in gcp_errors.items()}
+    if isinstance(gcp_errors, list):
+        return [missing_heights_as_nan(v) for v in gcp_errors]
+    return gcp_errors
 
 def pose_to_map(pose, ground, to_map):
     """

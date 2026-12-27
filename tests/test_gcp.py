@@ -1,3 +1,4 @@
+import json
 import tempfile
 import time
 import unittest
@@ -7,8 +8,10 @@ from types import SimpleNamespace
 from unittest import mock
 
 from modules import log
+from modules import system
 from modules.gcp import GCPFile
 from modules.types import ODM_Reconstruction
+from test_photos_without_position import PhotosTestCase
 
 
 class TestGcp(unittest.TestCase):
@@ -160,7 +163,7 @@ class TestGcpHeightUnit(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = tmp.name
 
-    def georeference(self, header, lines, rerun=True):
+    def georeference(self, header, lines, rerun=True, force_gps=False):
         """Run the step of the dataset stage. Returns the converted file and the warnings about the unit"""
         gcp_path, coords, converted, geo = [os.path.join(self.root, f) for f in
                                             ("gcp_list.txt", "coords.txt", "gcp_list_utm.txt", "geo.txt")]
@@ -169,7 +172,7 @@ class TestGcpHeightUnit(unittest.TestCase):
 
         photos = [SimpleNamespace(filename=name, band_name="RGB", band_index=0) for name in ("a.JPG", "b 1.JPG")]
         with mock.patch.object(log, "WARNING") as warning:
-            ODM_Reconstruction(photos).georeference_with_gcp(gcp_path, coords, converted, geo, rerun=rerun)
+            ODM_Reconstruction(photos).georeference_with_gcp(gcp_path, coords, converted, geo, rerun=rerun, force_gps=force_gps)
 
         with open(converted, "rb") as f:
             return f.read(), [c.args[0] for c in warning.call_args_list if "read as meters" in c.args[0]]
@@ -194,17 +197,133 @@ class TestGcpHeightUnit(unittest.TestCase):
         without_height = "%s %s nan 10 20 a.JPG" % (x, y)
         not_in_job = "%s %s 101 10 20 other.JPG" % (x, y)
 
-        _, warnings = self.georeference(MICHIGAN_US_FEET, [without_height, not_in_job, "%s %s 100 10 20 a.JPG" % (x, y)])
+        _, warnings = self.georeference(
+            MICHIGAN_US_FEET, [without_height, not_in_job, "%s %s 100 10 20 a.JPG" % (x, y)], force_gps=True)
         self.assertEqual(len(warnings), 1)
         self.assertIn("Control points with a height: 1.", warnings[0])
 
-        _, warnings = self.georeference(MICHIGAN_US_FEET, [without_height, not_in_job])
+        _, warnings = self.georeference(MICHIGAN_US_FEET, [without_height, not_in_job], force_gps=True)
         self.assertEqual(warnings, [])
 
     def test_next_start_does_not_warn_again(self):
         lines = ["26607463.84 -26474.59 330.5 10 20 a.JPG"]
         self.assertEqual(len(self.georeference("EPSG:2251", lines)[1]), 1)
         self.assertEqual(self.georeference("EPSG:2251", lines, rerun=False)[1], [])
+
+
+    def test_point_without_a_height_keeps_its_position(self):
+        for name, (header, points, converted_points, _) in HEIGHT_UNITS.items():
+            with self.subTest(name):
+                without_height, with_height = points[0].rsplit(" ", 1)[0] + " nan", points[1]
+                converted, _ = self.georeference(header, ["%s 10 20 a.JPG" % p for p in (without_height, with_height)],
+                                                 force_gps=True)
+
+                entries = [line.split() for line in converted.decode().split("\n")[1:-1]]
+                self.assertEqual([e[2] for e in entries], ["nan", converted_points[1].split()[2]])
+                for entry, expected in zip(entries, converted_points):
+                    for value, right in zip(entry[:2], expected.split()):
+                        # A height can move the position, by less than a millimeter here
+                        self.assertAlmostEqual(float(value), float(right), delta=0.001)
+
+                # The offsets of the job come from all points
+                positions = [[float(v) for v in p.split()[:2]] for p in converted_points]
+                with open(os.path.join(self.root, "coords.txt")) as f:
+                    self.assertEqual(f.read().split("\n")[1],
+                                     "%d %d" % tuple(round(sum(axis) / 2) for axis in zip(*positions)))
+
+                exported = os.path.join(self.root, "ground_control_points.json")
+                photo = SimpleNamespace(filename="a.JPG", width=100, height=50)
+                GCPFile(os.path.join(self.root, "gcp_list_utm.txt")).export_opensfm_json(exported, [photo])
+                with open(exported) as f:
+                    first, second = [p["position"] for p in json.load(f)["points"]]
+                self.assertNotIn("altitude", first)
+                self.assertAlmostEqual(second["altitude"], float(converted_points[1].split()[2]), places=3)
+
+
+class TestGcpWithoutHeight(PhotosTestCase):
+    """What the dataset stage does with control points that have no height"""
+
+    # East and north of points in the photos, by coordinate system
+    POSITIONS = {
+        "WGS84 UTM 32N": ["%d 4983436" % (500000 + 10 * i) for i in range(10)],
+        "EPSG:4326": ["9.000%d 45.0" % i for i in range(10)],
+    }
+
+    def job(self, header, points, *options):
+        """
+        Run the dataset stage on three photos
+        :param points (index of the position, height, name), each marked on every photo
+        :return names of the points in the converted file and in the file for OpenSfM, and the log
+        """
+        self.new_project()
+        photos = ["a.jpg", "b.jpg", "c.jpg"]
+        for i, name in enumerate(photos):
+            self.photo(name, step=i)
+        lines = ["%s %s 1%d 20 %s %s" % (self.POSITIONS[header][i], height, i, photo, name)
+                 for i, height, name in points for photo in photos]
+        content = "\n".join([header] + lines) + "\n"
+        gcp_path = os.path.join(self.project, "gcp_list.txt")
+        with open(gcp_path, "w") as f:
+            f.write(content)
+
+        try:
+            outputs, output = self.load(self.args(*options))
+        finally:
+            with open(gcp_path) as f:
+                self.assertEqual(f.read(), content)
+
+        exported = os.path.join(self.project, "exported.json")
+        reconstruction = outputs["reconstruction"]
+        reconstruction.gcp.export_opensfm_json(exported, reconstruction.photos)
+        with open(exported) as f:
+            for_opensfm = json.load(f)["points"]
+        converted = [entry.extras for entry in reconstruction.gcp.iter_entries()]
+        self.assertEqual(len(converted), len(photos) * len(for_opensfm))
+        self.assertEqual(set(converted), {p["id"] for p in for_opensfm})
+        return {p["id"]: p["position"].get("altitude") is not None for p in for_opensfm}, output
+
+    def test_left_out_when_three_others_have_a_height(self):
+        for header in self.POSITIONS:
+            with self.subTest(header):
+                points, output = self.job(header, [(0, "nan", "low"), (1, 100, "p1"), (2, 101, "p2"), (3, 102, "p3")])
+                self.assertEqual(points, {"p1": True, "p2": True, "p3": True})
+                self.assertIn("Control points without a height are left out: 1 (low). To use them, give their heights "
+                              "or use --force-gps.", output)
+
+    def test_job_stops_when_fewer_than_three_have_a_height(self):
+        # Each point has three lines, so a count of lines would let the job go on.
+        # The checkpoints have a height, but the model is not fitted to them.
+        points = [(0, "nan", "low"), (1, 100, "p1"), (2, 101, "p2"), (3, 102, "CHK-1"), (4, 103, "CHK-2")]
+        for header in self.POSITIONS:
+            with self.subTest(header):
+                with self.assertRaises(system.ExitException) as stop:
+                    self.job(header, points)
+                self.assertEqual(str(stop.exception),
+                                 "Control points without a height in the GCP file: 1 (low). Control points with a "
+                                 "height: 2, and the job needs at least 3. Give the missing heights, take the points "
+                                 "without a height out of the file, or use --force-gps.")
+                self.assertFalse(os.path.exists(os.path.join(self.project, "odm_georeferencing", "gcp_list_utm.txt")))
+
+    def test_force_gps_keeps_them(self):
+        for header in self.POSITIONS:
+            for others in (1, 3):
+                with self.subTest(header, others=others):
+                    given = [(0, "nan", "low")] + [(i, 100, "p%d" % i) for i in range(1, others + 1)]
+                    points, output = self.job(header, given, "--force-gps")
+                    self.assertEqual(points, {name: height != "nan" for _, height, name in given})
+                    self.assertNotIn("without a height", output)
+
+    def test_checkpoint_without_a_height_stays(self):
+        for header in self.POSITIONS:
+            with self.subTest(header):
+                points, output = self.job(header, [(0, "nan", "CHK-1"), (1, 100, "p1"), (2, 101, "p2")])
+                self.assertEqual(points, {"CHK-1": False, "p1": True, "p2": True})
+                self.assertNotIn("without a height", output)
+
+    def test_log_names_the_first_points_and_the_number(self):
+        points = [(i, "nan", "low%d" % i) for i in range(1, 7)] + [(7, 100, "p7"), (8, 100, "p8"), (9, 100, "p9")]
+        _, output = self.job("EPSG:4326", [(0, "nan", "")] + points)
+        self.assertIn("left out: 7 (9.0 45.0, low1, low2, low3, low4 and 2 more).", output)
 
 
 if __name__ == '__main__':

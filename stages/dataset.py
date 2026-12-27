@@ -439,7 +439,7 @@ class ODMLoadDatasetStage(types.ODM_Stage):
                                                  tree.odm_georeferencing_coords,
                                                  tree.odm_georeferencing_gcp_utm,
                                                  tree.odm_georeferencing_model_txt_geo,
-                                                 rerun=self.rerun())
+                                                 rerun=self.rerun(), force_gps=args.force_gps)
             if reconstruction.gcp is not None and reconstruction.gcp.only_checkpoints():
                     log.WARNING("Only checkpoints in this GCP file. Enabling --force-gps")
                     args.force_gps = True
