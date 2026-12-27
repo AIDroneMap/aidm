@@ -1,3 +1,4 @@
+import json
 import tempfile
 import time
 import unittest
@@ -205,6 +206,34 @@ class TestGcpHeightUnit(unittest.TestCase):
         lines = ["26607463.84 -26474.59 330.5 10 20 a.JPG"]
         self.assertEqual(len(self.georeference("EPSG:2251", lines)[1]), 1)
         self.assertEqual(self.georeference("EPSG:2251", lines, rerun=False)[1], [])
+
+
+    def test_point_without_a_height_keeps_its_position(self):
+        for name, (header, points, converted_points, _) in HEIGHT_UNITS.items():
+            with self.subTest(name):
+                without_height, with_height = points[0].rsplit(" ", 1)[0] + " nan", points[1]
+                converted, _ = self.georeference(header, ["%s 10 20 a.JPG" % p for p in (without_height, with_height)])
+
+                entries = [line.split() for line in converted.decode().split("\n")[1:-1]]
+                self.assertEqual([e[2] for e in entries], ["nan", converted_points[1].split()[2]])
+                for entry, expected in zip(entries, converted_points):
+                    for value, right in zip(entry[:2], expected.split()):
+                        # A height can move the position, by less than a millimeter here
+                        self.assertAlmostEqual(float(value), float(right), delta=0.001)
+
+                # The offsets of the job come from all points
+                positions = [[float(v) for v in p.split()[:2]] for p in converted_points]
+                with open(os.path.join(self.root, "coords.txt")) as f:
+                    self.assertEqual(f.read().split("\n")[1],
+                                     "%d %d" % tuple(round(sum(axis) / 2) for axis in zip(*positions)))
+
+                exported = os.path.join(self.root, "ground_control_points.json")
+                photo = SimpleNamespace(filename="a.JPG", width=100, height=50)
+                GCPFile(os.path.join(self.root, "gcp_list_utm.txt")).export_opensfm_json(exported, [photo])
+                with open(exported) as f:
+                    first, second = [p["position"] for p in json.load(f)["points"]]
+                self.assertNotIn("altitude", first)
+                self.assertAlmostEqual(second["altitude"], float(converted_points[1].split()[2]), places=3)
 
 
 if __name__ == '__main__':

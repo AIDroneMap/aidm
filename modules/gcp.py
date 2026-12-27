@@ -150,7 +150,11 @@ class GCPFile:
 
         for entry in self.iter_entries():
             if filenames is None or entry.filename in filenames:
-                entry.x, entry.y, entry.z = transformer.TransformPoint(entry.x, entry.y, entry.z)
+                # PROJ can give an infinite position for a point without a height
+                has_height = not math.isnan(entry.z)
+                entry.x, entry.y, z = transformer.TransformPoint(entry.x, entry.y, entry.z if has_height else 0.0)
+                if has_height:
+                    entry.z = z
                 entry.filename = toFile(entry.filename)
                 if not include_extras:
                     entry.extras = ''
