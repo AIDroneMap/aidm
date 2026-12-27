@@ -125,14 +125,15 @@ class TestOpenMVSLowMemory(unittest.TestCase):
             '"%s" --filter-point-cloud -20 -i "%s/scene_dense.mvs" -v 0 --cuda-device -2' % (context.omvs_densify_path, folder),
         ])
 
-    def write_survey(self, folder):
+    def write_survey(self, folder, width):
         """
         Write a scene that looks straight down on flat ground far above the
         origin. OpenMVS gives such a scene no region of interest.
+        :param width of the photos, in pixels
         """
         from opensfm import pydense
 
-        width, height, focal, flight_height, scale = 320, 240, 300.0, 100.0, 5.0
+        height, focal, flight_height, scale = width * 3 // 4, width * 0.9375, 100.0, 5.0
         rng = np.random.default_rng(1)
         ground = np.zeros((900, 1200), np.float32)
         for cells in (10, 25, 60):  # Texture of several sizes, scale pixels per meter
@@ -177,13 +178,13 @@ class TestOpenMVSLowMemory(unittest.TestCase):
 
     def test_low_memory_keeps_the_points_of_a_real_scene(self):
         # Runs DensifyPointCloud itself
-        for options in ([], ["--pc-skip-geometric"]):
+        for options, width in (([], 320), (["--pc-skip-geometric"], 320), (["--pc-quality", "low"], 640)):
             with self.subTest(options):
                 clouds = []
                 for low_memory in (False, True):
                     name = "real%s%s" % (len(options), low_memory)
-                    self.write_survey(self.project(name))
-                    clouds.append(self.read_points(self.run_stage(name, low_memory, options, size=320)))
+                    self.write_survey(self.project(name), width)
+                    clouds.append(self.read_points(self.run_stage(name, low_memory, options, size=width)))
 
                 whole, tiled = clouds
                 self.assertGreater(len(whole), 10000)
