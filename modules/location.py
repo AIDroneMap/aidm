@@ -87,6 +87,37 @@ def transformer(from_srs, to_srs):
     tgt = proj_srs_convert(to_srs)
     return osr.CoordinateTransformation(src, tgt)
     
+def unit_of_heights_read_as_meters(from_srs, to_srs, x, y):
+    """
+    Find out if heights count as meters though their coordinate system has another unit
+    :param from_srs coordinate system of the heights
+    :param to_srs coordinate system that they are converted to
+    :param x, y a position in from_srs that has a height
+    :return the unit, such as "foot (0.3048 m)". None when the heights are in
+        meters, when the conversion turns them into meters, or when the
+        coordinate system has no unit of length
+    """
+    axes = from_srs.axis_info
+    vertical = [a for a in axes if a.direction in ("up", "down")]
+    if vertical:
+        unit = vertical[0]
+    elif from_srs.is_projected and axes:
+        unit = axes[0]
+    else:
+        return None # Longitude and latitude
+
+    if math.isclose(unit.unit_conversion_factor, 1.0, rel_tol=1e-4):
+        return None
+
+    # PROJ converts the heights of some systems with a height unit, and not
+    # those of others. Only the conversion itself tells which.
+    t = transformer(from_srs, to_srs)
+    low, high = [t.TransformPoint(x, y, z)[2] for z in (0.0, 1.0)]
+    if not math.isclose(high - low, 1.0, abs_tol=1e-3):
+        return None
+
+    return "%s (%.7g m)" % (unit.unit_name, unit.unit_conversion_factor)
+
 def get_utm_zone_and_hemisphere_from(lon, lat):
     """
     Calculate the UTM zone and hemisphere that a longitude/latitude pair falls on
