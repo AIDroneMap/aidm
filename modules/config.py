@@ -705,6 +705,8 @@ def config(argv=None, parser=None):
                               'use the following format: \n'
                               'EPSG:<code> or <+proj definition>\n'
                               'image_name geo_x geo_y geo_z [yaw (degrees)] [pitch (degrees)] [roll (degrees)] [horz accuracy (meters)] [vert accuracy (meters)]\n'
+                              'The heights (geo_z) are read as meters, also when the coordinate system is in feet, '
+                              'so give them in meters.\n'
                               'Default: %(default)s'))
 
     parser.add_argument('--align',
