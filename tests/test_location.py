@@ -204,6 +204,15 @@ class TestGeoFile(unittest.TestCase):
         self.assertIsNone(e.pitch)
         self.assertIsNone(e.roll)
 
+    def test_nan_height_keeps_the_rest_of_the_line(self):
+        geo = self.load("EPSG:32617\n"
+                        "a.jpg 500000 3100000 nan 10 -90 0.5 0.02 0.04 extra\n"
+                        "b.jpg 500000 3100000\n")
+        a, b = geo.get_entry("a.jpg"), geo.get_entry("b.jpg")
+        self.assertEqual((a.x, a.y, a.z), (b.x, b.y, None))
+        self.assertEqual((a.yaw, a.pitch, a.roll), (10.0, -90.0, 0.5))
+        self.assertEqual((a.horizontal_accuracy, a.vertical_accuracy, a.extras), (0.02, 0.04, "extra"))
+
     def test_comments_blank_and_malformed_lines(self):
         geo = self.load("EPSG:32617\n# comment\n\na.jpg 500000 3100000\nbad.jpg 1\n")
         self.assertEqual(list(geo.entries), ["a.jpg"])
