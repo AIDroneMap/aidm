@@ -691,6 +691,8 @@ def config(argv=None, parser=None):
                               'use the following format: \n'
                               'EPSG:<code> or <+proj definition>\n'
                               'geo_x geo_y geo_z im_x im_y image_name [gcp_name] [extra1] [extra2]\n'
+                              'The heights (geo_z) are read as meters, also when the coordinate system is in feet, '
+                              'so give them in meters.\n'
                               'Default: %(default)s'))
 
     parser.add_argument('--geo',
