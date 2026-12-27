@@ -227,6 +227,8 @@ class ODM_Reconstruction(object):
                 else:
                     raise RuntimeError("A GCP file was provided, but no valid GCP entries could be used. Note that the GCP file is case sensitive (\".JPG\" is not the same as \".jpg\").")
                 
+                gcp.warn_about_height_unit({p.filename for p in self.photos})
+
                 self.gcp = utm_gcp
 
                 # Compute RTC offsets from GCP points
