@@ -11,6 +11,7 @@ from modules.photo import PhotoCorruptedException, PhotoUnsupportedException, sa
 from modules import log
 from modules import system
 from modules.geo import GeoFile
+from modules.osfm import is_submodel
 from shutil import copyfile
 from modules import progress
 from modules import boundary
@@ -290,6 +291,8 @@ class ODMLoadDatasetStage(types.ODM_Stage):
                             p.compute_opk()
                             updated += 1
                     log.INFO("Updated %s image positions" % updated)
+                    if not is_submodel(tree.opensfm): # The split job has said it for all photos
+                        gf.warn_about_height_unit({p.filename for p in photos})
                 # Warn if a file path is specified but it does not exist
                 elif tree.odm_geo_file is not None and not os.path.isfile(tree.odm_geo_file):
                     log.WARNING("Image geolocation file %s does not exist" % tree.odm_geo_file) 

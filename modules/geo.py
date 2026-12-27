@@ -8,6 +8,7 @@ class GeoFile:
     def __init__(self, geo_path):
         self.geo_path = geo_path
         self.entries = {}
+        self.positions = {} # As the file gives them, by file name
         self.srs = None
 
         with open(self.geo_path, 'r') as f:
@@ -31,6 +32,7 @@ class GeoFile:
                         filename = parts[0]
                         x, y = [float(p) for p in parts[1:3]]
                         z = float(parts[3]) if len(parts) >= 4 else None
+                        self.positions[filename] = (x, y)
 
                         # Always convert coordinates to WGS84
                         if z is not None:
@@ -61,6 +63,24 @@ class GeoFile:
     
     def get_entry(self, filename):
         return self.entries.get(filename)
+
+    def warn_about_height_unit(self, filenames):
+        """
+        Warn when the coordinate system has a unit other than the meter, but
+        the conversion keeps the heights as they are, so they count as meters.
+        :param filenames photos of the job, lines of other images do not count
+        """
+        with_height = [f for f, e in self.entries.items()
+                       if f in filenames and e.z is not None and math.isfinite(e.z)]
+        if not with_height:
+            return
+
+        x, y = self.positions[with_height[0]]
+        unit = location.unit_of_heights_read_as_meters(self.srs, CRS.from_epsg("4326"), x, y)
+        if unit:
+            log.WARNING("The coordinate system of the image geolocation file uses the unit %s, but the heights in the "
+                        "file are read as meters. Photos with a height: %s. Give the heights in meters, and leave the "
+                        "other coordinates as they are." % (unit, len(with_height)))
 
 
 class GeoEntry:

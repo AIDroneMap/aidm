@@ -169,18 +169,6 @@ class GCPFile:
         create_utm_copy keeps the heights as they are, so they count as meters.
         :param filenames photos of the job, points on other images do not count
         """
-        axes = self.srs.axis_info
-        vertical = [a for a in axes if a.direction in ("up", "down")]
-        if vertical:
-            unit = vertical[0]
-        elif self.srs.is_projected and axes:
-            unit = axes[0]
-        else:
-            return # Longitude and latitude, with no unit of length
-
-        if math.isclose(unit.unit_conversion_factor, 1.0, rel_tol=1e-4):
-            return
-
         points = {}
         for entry in self.iter_entries():
             if entry.filename in filenames and not math.isnan(entry.z):
@@ -188,17 +176,13 @@ class GCPFile:
         if not points:
             return
 
-        # PROJ converts the heights of some systems with a height unit, and not
-        # those of others. Only the conversion itself tells which.
         entry = next(iter(points.values()))
-        transformer = location.transformer(self.srs, location.parse_srs_header(self.wgs84_utm_zone()))
-        low, high = [transformer.TransformPoint(entry.x, entry.y, z)[2] for z in (0.0, 1.0)]
-        if not math.isclose(high - low, 1.0, abs_tol=1e-3):
-            return
-
-        log.WARNING("The coordinate system of the GCP file uses the unit %s (%.7g m), but the heights in the file "
-                    "are read as meters. Control points with a height: %s. Give the heights in meters, and leave "
-                    "the other coordinates as they are." % (unit.unit_name, unit.unit_conversion_factor, len(points)))
+        utm = location.parse_srs_header(self.wgs84_utm_zone())
+        unit = location.unit_of_heights_read_as_meters(self.srs, utm, entry.x, entry.y)
+        if unit:
+            log.WARNING("The coordinate system of the GCP file uses the unit %s, but the heights in the file "
+                        "are read as meters. Control points with a height: %s. Give the heights in meters, and leave "
+                        "the other coordinates as they are." % (unit, len(points)))
 
     def make_filtered_copy(self, gcp_file_output, images_dir, min_images=3):
         """
