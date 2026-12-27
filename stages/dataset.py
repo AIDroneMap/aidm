@@ -287,12 +287,14 @@ class ODMLoadDatasetStage(types.ODM_Stage):
                     for p in photos:
                         entry = gf.get_entry(p.filename)
                         if entry:
-                            p.update_with_geo_entry(entry)
+                            p.update_with_geo_entry(entry, args.gps_accuracy)
                             p.compute_opk()
                             updated += 1
                     log.INFO("Updated %s image positions" % updated)
                     if not is_submodel(tree.opensfm): # The split job has said it for all photos
-                        gf.warn_about_height_unit({p.filename for p in photos})
+                        filenames = {p.filename for p in photos}
+                        gf.warn_about_height_unit(filenames)
+                        gf.warn_about_values_not_used(filenames, None if 'gps_accuracy_is_set' in args else args.gps_accuracy)
                 # Warn if a file path is specified but it does not exist
                 elif tree.odm_geo_file is not None and not os.path.isfile(tree.odm_geo_file):
                     log.WARNING("Image geolocation file %s does not exist" % tree.odm_geo_file) 

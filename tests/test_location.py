@@ -213,6 +213,18 @@ class TestGeoFile(unittest.TestCase):
         self.assertEqual((a.yaw, a.pitch, a.roll), (10.0, -90.0, 0.5))
         self.assertEqual((a.horizontal_accuracy, a.vertical_accuracy, a.extras), (0.02, 0.04, "extra"))
 
+    def test_text_at_the_end_of_a_line(self):
+        for columns, accuracies, extras in (("0.02 0.04 some text", (0.02, 0.04), "some text"),
+                                            ("0.02 nan some text", (0.02, None), "some text"),
+                                            ("0.02 some text", (0.02, None), "some text"),
+                                            ("some text", (None, None), "some text"),
+                                            ("text", (None, None), "text"),
+                                            ("0.02", (0.02, None), "")):
+            with self.subTest(columns=columns):
+                e = self.load("EPSG:32617\na.jpg 500000 3100000 12.5 10 -90 0.5 %s\n" % columns).get_entry("a.jpg")
+                self.assertEqual((e.horizontal_accuracy, e.vertical_accuracy), accuracies)
+                self.assertEqual(e.extras, extras)
+
     def test_comments_blank_and_malformed_lines(self):
         geo = self.load("EPSG:32617\n# comment\n\na.jpg 500000 3100000\nbad.jpg 1\n")
         self.assertEqual(list(geo.entries), ["a.jpg"])
