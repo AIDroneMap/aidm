@@ -23,6 +23,10 @@ def extract_function(source, name):
 
 
 class TestSmokeDownload(unittest.TestCase):
+    # The scripts unset SECONDS because it is then a plain variable, which only
+    # the stub of sleep moves. As the clock of the shell it also moves with the
+    # time that the script takes.
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -45,6 +49,7 @@ class TestSmokeDownload(unittest.TestCase):
         script = f"""set -euo pipefail
 CACHE={shlex.quote(str(self.cache))}
 CURL_ARGS={shlex.quote(str(curl_args))}
+unset SECONDS
 SECONDS=0
 sleep_count=0
 sleep() {{
@@ -95,6 +100,7 @@ download "$1" "$2"
         script = f"""set -euo pipefail
 CACHE={shlex.quote(str(self.cache))}
 CURL_ARGS={shlex.quote(str(curl_args))}
+unset SECONDS
 SECONDS=0
 sleep() {{
     echo "sleep $*" >> "$CALLS"
