@@ -11,6 +11,8 @@ ExternalProject_Add(${_proj_name}
   GIT_TAG           5c188e12b051b1c4d35bf03a3b99c7186722b0bc
   #--Update/Patch step----------
   UPDATE_COMMAND    ""
+  # The pinned source gives another spacing in every run (#331). The patch says why.
+  PATCH_COMMAND     "${PYTHON_EXE_PATH}" "${SB_ROOT_DIR}/../docker/patch_fpcfilter.py" "<SOURCE_DIR>"
   #--Configure step-------------
   SOURCE_DIR        ${SB_SOURCE_DIR}/${_proj_name}
   CMAKE_ARGS
@@ -20,6 +22,10 @@ ExternalProject_Add(${_proj_name}
   BINARY_DIR        ${_SB_BINARY_DIR}
   #--Install step---------------
   INSTALL_DIR       ${SB_INSTALL_DIR}
+  #--Test step------------------
+  # Runs after the install step, on the installed program.
+  TEST_COMMAND      "${PYTHON_EXE_PATH}" "${SB_ROOT_DIR}/fpcfilter/check.py"
+                    "${SB_INSTALL_DIR}/bin/FPCFilter${CMAKE_EXECUTABLE_SUFFIX}"
   #--Output logging-------------
   LOG_DOWNLOAD      OFF
   LOG_CONFIGURE     OFF
