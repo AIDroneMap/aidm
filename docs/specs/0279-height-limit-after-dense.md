@@ -120,8 +120,9 @@ vineyard, but cut the top of the tower: points above 80 m fell from 2451 to
 - `tests/test_filterpoints.py` runs the stage with the real `FPCFilter`. A
   deep group goes and the statistics fit the rest, a cloud above the limit is
   byte for byte the output of `FPCFilter`, and a job without a flight height,
-  without georeferencing or in feet has no limit. A limit that fails, or that
-  would leave fewer than three points, changes nothing.
+  without georeferencing or with a coordinate system that is not in meters has
+  no limit. A limit that fails, or that would leave fewer than three points,
+  changes nothing.
 - The smoke test runs the stage on real images.
 - The golden comparison of the release dry run checks that the cloud and the
   statistics of the golden input do not change.

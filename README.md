@@ -4,7 +4,7 @@
 
 AIDM turns aerial and ground images into georeferenced orthophotos, digital elevation models, classified point clouds and textured 3D models. It is forked from [ODX](https://github.com/WebODM/ODX) and keeps ODX's command line, options and output files, so tools that work with ODX work with AIDM.
 
-> **Status: 0.4.0.** Engine 0.4.0 puts the ground of georeferenced jobs at its true map position, and one photo without GPS tags or without a height no longer tilts the model. It aligns the bands of the DJI Mavic 3M with their factory calibration, reads the camera angles of Skydio drones and makes 3D model tiles of multispectral and thermal jobs. A job that was stopped starts again without its partial results, and a project whose images changed is computed again. Results of 0.3.0 and 0.4.0 of the same survey differ, and the [changelog](CHANGELOG.md) says where. The release carries the Linux images and the two native Windows archives (see [platforms](#platforms)). The GPU image runs feature matching, densification and the sky and background filters on the GPU, and the release test asserts each of them. AIDM makes no performance or accuracy claims yet. The [roadmap](#roadmap) shows what comes next.
+> **Status: 0.5.0.** Engine 0.5.0 recognises 360 degree photos by their metadata, reads the camera angles of Parrot Anafi drones, and warns when the heights of the photos have probably tilted the model. Stray points deep below the ground are left out of the point cloud and the elevation models. `--pc-quality ultra-plus` gives denser point clouds from photos above 42 megapixels. Split jobs with `--rolling-shutter` or `--optimize-disk-space` keep all their submodels, and a finished project starts again without an error. Whoever uses `--sm-cluster` sets `AIDM_ALLOWED_CLUSTER_HOSTS` once (see [split jobs](#split-jobs-with-a-cluster-node)). Some results of 0.4.0 and 0.5.0 of the same survey differ, and the [changelog](CHANGELOG.md) says where. The release carries the Linux images and the two native Windows archives (see [platforms](#platforms)). The GPU image runs feature matching, densification and the sky and background filters on the GPU, and the release test asserts each of them. AIDM makes no performance or accuracy claims yet. The [roadmap](#roadmap) shows what comes next.
 
 **Not a command line person?** [AIDM UI](https://github.com/AIDroneMap/aidm-ui/releases/latest) is the app for pilots. On a Mac with Apple silicon it is a signed app: open it, and its setup screens install this engine and run a sample job.
 
@@ -53,23 +53,23 @@ The GPU image is tested twice: on a machine without a GPU, where it must fall ba
 AIDM runs on Linux, or anywhere Docker runs a Linux container. Pull the image:
 
 ```
-docker pull ghcr.io/aidronemap/aidm:0.4.0
+docker pull ghcr.io/aidronemap/aidm:0.5.0
 ```
 
 Put your images in a folder named `images`, for example `/home/you/datasets/project/images`, and run:
 
 ```
-docker run -ti --rm -v /home/you/datasets:/datasets ghcr.io/aidronemap/aidm:0.4.0 --project-path /datasets project
+docker run -ti --rm -v /home/you/datasets:/datasets ghcr.io/aidronemap/aidm:0.5.0 --project-path /datasets project
 ```
 
-Options are passed after the project name, for example `--dsm --orthophoto-resolution 2`. Run `docker run --rm ghcr.io/aidronemap/aidm:0.4.0 --help` for the full list. Options keep the names they had in ODX, and every one is described in [Engine options](https://aidronemap.dev/engine/options/).
+Options are passed after the project name, for example `--dsm --orthophoto-resolution 2`. Run `docker run --rm ghcr.io/aidronemap/aidm:0.5.0 --help` for the full list. Options keep the names they had in ODX, and every one is described in [Engine options](https://aidronemap.dev/engine/options/).
 
 ### GPU
 
 With an NVIDIA GPU and the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) installed:
 
 ```
-docker run -ti --rm --gpus all -v /home/you/datasets:/datasets ghcr.io/aidronemap/aidm:0.4.0-gpu --project-path /datasets project
+docker run -ti --rm --gpus all -v /home/you/datasets:/datasets ghcr.io/aidronemap/aidm:0.5.0-gpu --project-path /datasets project
 ```
 
 Without `--gpus`, or on a machine without an NVIDIA GPU, the GPU image processes on the CPU.
@@ -79,7 +79,7 @@ Without `--gpus`, or on a machine without an NVIDIA GPU, the GPU image processes
 `--sm-cluster` contacts only addresses listed in the `AIDM_ALLOWED_CLUSTER_HOSTS` environment variable. Without that setting, the engine refuses `--sm-cluster` and prints the `host:port` value to set. Entries are comma-separated and accept `host`, `host:port`, or `scheme://host[:port]` (`http` and `https` only). The client uses `https` only on port `443` and `http` on every other port, so `https` URLs on another port and `http` URLs on port `443` are refused. For example:
 
 ```
-docker run -ti --rm -e AIDM_ALLOWED_CLUSTER_HOSTS=node.example.com:3000 -v /home/you/datasets:/datasets ghcr.io/aidronemap/aidm:0.4.0 --project-path /datasets project --split 500 --sm-cluster http://node.example.com:3000
+docker run -ti --rm -e AIDM_ALLOWED_CLUSTER_HOSTS=node.example.com:3000 -v /home/you/datasets:/datasets ghcr.io/aidronemap/aidm:0.5.0 --project-path /datasets project --split 500 --sm-cluster http://node.example.com:3000
 ```
 
 When running directly with `run.sh` or `run.bat`, export or set `AIDM_ALLOWED_CLUSTER_HOSTS` in the environment before starting the engine.
