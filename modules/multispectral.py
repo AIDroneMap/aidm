@@ -307,9 +307,9 @@ def compute_band_alignment(multi_camera, primary_band_name, images_path, s2p, ma
     """
     Find how each secondary band moves onto the primary band.
 
-    A band that carries the factory calibration of its lens is moved by it, plus
-    one shift measured in the images. Other bands, and a band whose calibration
-    does not hold in the images, get the matrix that a search in the images finds.
+    A band that carries the factory calibration of its lens is moved by it, see
+    align_calibrated_band. Other bands get the matrix that a search in the
+    images finds.
 
     :param s2p { photo filename --> associated primary band photo }
     :return { band name --> function(photo, image) that returns the image on the
@@ -325,43 +325,91 @@ def compute_band_alignment(multi_camera, primary_band_name, images_path, s2p, ma
             continue
 
         captures = [(p, s2p[p.filename]) for p in band['photos'] if p.filename in s2p]
-        fit_captures, check_captures = sample_captures(captures)
 
-        calibrated = len(captures) == len(band['photos']) and \
-                     all(p.get_band_calibration() is not None for capture in captures for p in capture)
-        if calibrated:
-            shift = measure_shift(fit_captures, images_path, s2p, max_concurrency)
-            if shift is not None:
-                align = align_with_calibration(s2p, shift)
-                if is_aligned(align, check_captures, images_path, max_concurrency):
-                    log.INFO("%s band will be aligned using the calibration in the images and a shift of (%.2f, %.2f) pixels" % (name, *shift))
-                    alignment[name] = align
-                    continue
-
-            log.WARNING("The calibration in the images could not be confirmed for band %s, will search for the alignment" % name)
+        if len(captures) == len(band['photos']) and \
+                all(p.get_band_calibration() is not None for capture in captures for p in capture):
+            alignment[name] = align_calibrated_band(name, primary_band_name, captures, images_path, s2p, max_concurrency)
+            continue
 
         match = search_alignment_matrix(band, images_path, s2p, max_concurrency)
         if match is not None:
             align = align_with_matrix(match)
+            log.INFO("%s band will be aligned using warp matrix %s (score: %s)" % (name, match['warp_matrix'], match['score']))
+            alignment[name] = align
 
             # The pixels of a thermal image are too large to check it
-            confirmed = band['photos'][0].is_thermal() or \
-                        is_aligned(align, check_captures, images_path, max_concurrency)
-
-            if confirmed or not calibrated:
-                log.INFO("%s band will be aligned using warp matrix %s (score: %s)" % (name, match['warp_matrix'], match['score']))
-                alignment[name] = align
-                if not confirmed:
+            if not band['photos'][0].is_thermal():
+                check = check_alignment(align, sample_captures(captures)[1], images_path, max_concurrency)
+                log.INFO("%s band compared with the %s band: %s" % (name, primary_band_name, check['report']))
+                if not check['confirmed']:
                     log.WARNING("The alignment of band %s could not be confirmed in the images. Check that it lines up with the %s band in the results." % (name, primary_band_name))
-                continue
-
-        if calibrated:
-            log.WARNING("No alignment of band %s could be confirmed in the images, will use the calibration in the images alone. Check that it lines up with the %s band in the results." % (name, primary_band_name))
-            alignment[name] = align_with_calibration(s2p, (0, 0))
         else:
             log.WARNING("Cannot find alignment matrix for band %s, The band might end up misaligned!" % name)
 
     return alignment
+
+def align_calibrated_band(name, primary_band_name, captures, images_path, s2p, max_concurrency, max_candidates=5, max_kept=4.0):
+    """
+    Move a band by the factory calibration, plus what it leaves in the images.
+
+    The first of these that other captures confirm is used: one shift, one shift
+    and one scale, a matrix from the search in the images. When none is
+    confirmed, the calibration stays, with what was measured if that is better.
+
+    :param captures list of (photo, primary band photo), in any order
+    :param max_candidates matrices of the search to check
+    :param max_kept median distance in pixels up to which a measured result is
+        better than none. The rows of a crop that are closer than this do not
+        show in the edges that are compared, so it is no crop row off.
+    :return function(photo, image) that moves an image onto its primary band
+    """
+    # The order of the photos is that of the file system
+    captures = sorted(captures, key=lambda capture: capture[0].filename)
+    fit_captures, check_captures = sample_captures(captures)
+
+    def check(align, how):
+        result = check_alignment(align, check_captures, images_path, max_concurrency)
+        log.INFO("%s band moved by %s, compared with the %s band: %s" % (name, how, primary_band_name, result['report']))
+        return result
+
+    measured = []
+    for measure in (measure_shift, measure_shift_and_scale):
+        fit, report = measure(fit_captures, images_path, s2p, max_concurrency)
+        if fit is None:
+            log.INFO("%s band compared with the %s band: %s" % (name, primary_band_name, report))
+            break
+
+        shift, scale = fit
+        how = "the calibration in the images and a shift of (%.2f, %.2f) pixels" % tuple(shift)
+        if scale != 0:
+            how += " and a scale of %.5f" % (1 + scale)
+        align = align_with_calibration(s2p, shift, scale)
+        result = check(align, how)
+        if result['confirmed']:
+            log.INFO("%s band will be aligned using %s" % (name, how))
+            return align
+        measured.append((result['median'], how, align))
+
+    log.WARNING("The calibration in the images could not be confirmed for band %s, will search for the alignment" % name)
+
+    checked = {photo.filename for photo, _ in check_captures}
+    photos = [photo for photo, _ in captures if photo.filename not in checked]
+    for match in rank_matches(find_matches(photos, images_path, s2p, max_concurrency))[:max_candidates]:
+        align = align_with_matrix(match)
+        if check(align, "a matrix from the search")['confirmed']:
+            log.INFO("%s band will be aligned using warp matrix %s (score: %s)" % (name, match['warp_matrix'], match['score']))
+            return align
+
+    calibration = align_with_calibration(s2p, (0, 0))
+    unmoved = check(calibration, "the calibration in the images alone")['median']
+    if measured:
+        median, how, align = min(measured, key=lambda m: m[0])
+        if median < unmoved and median <= max_kept:
+            log.WARNING("No alignment of band %s could be confirmed in the images, will use %s. It was %.1f pixels off, less than the calibration alone. Check that the band lines up with the %s band in the results." % (name, how, median, primary_band_name))
+            return align
+
+    log.WARNING("No alignment of band %s could be confirmed in the images, will use the calibration in the images alone. The band can be off by the shift that could not be measured. Check that it lines up with the %s band in the results." % (name, primary_band_name))
+    return calibration
 
 def sample_captures(captures, max_samples=12):
     """
@@ -372,13 +420,14 @@ def sample_captures(captures, max_samples=12):
     samples = [captures[(2 * i + 1) * len(captures) // (2 * count)] for i in range(count)]
     return samples[::2], samples[1::2]
 
-def align_with_calibration(s2p, shift):
+def align_with_calibration(s2p, shift, scale=0.0):
     """
     :param shift (x, y) in pixels, see calibrated_positions
+    :param scale see calibrated_positions
     :return function(photo, image) that moves an image onto its primary band
     """
     def align(photo, image):
-        x, y = calibrated_positions(photo, s2p[photo.filename], shift)
+        x, y = calibrated_positions(photo, s2p[photo.filename], shift, scale)
         return cv2.remap(image, x, y, cv2.INTER_LINEAR)
     return align
 
@@ -391,12 +440,15 @@ def align_with_matrix(match):
         return align_image(image, match['warp_matrix'], match['dimension'])
     return align
 
-def calibrated_positions(photo, primary_photo, shift):
+def calibrated_positions(photo, primary_photo, shift, scale=0.0):
     """
     Follow the steps of the DJI Mavic 3M image processing guide backwards, from
     the pixels of the raw primary image to the raw image of another band.
     :param shift (x, y) in pixels to add in the plane that all bands share. The
         distance between two lenses is a shift there, not in the raw images.
+    :param scale how much the band grows around the middle of that plane, 0.001
+        for a thousandth. Its lens can have another focal length in the air than
+        in the factory.
     :return (x, y) position in the image of photo, for each pixel of primary_photo
     """
     camera, distortion, homography = photo.get_band_calibration()
@@ -408,8 +460,10 @@ def calibrated_positions(photo, primary_photo, shift):
     points = cv2.undistortPoints(points, primary_camera, primary_distortion, P=primary_camera)
 
     # Through the shared plane, to normalized coordinates of the band
-    translation = np.array([[1, 0, shift[0]], [0, 1, shift[1]], [0, 0, 1]])
-    points = cv2.perspectiveTransform(points, np.linalg.inv(homography @ camera) @ translation @ primary_homography)
+    rest = np.array([[1 + scale, 0, shift[0] - scale * primary_photo.width / 2],
+                     [0, 1 + scale, shift[1] - scale * primary_photo.height / 2],
+                     [0, 0, 1]])
+    points = cv2.perspectiveTransform(points, np.linalg.inv(homography @ camera) @ rest @ primary_homography)
     x, y = cv2.split(points.reshape(primary_photo.height, primary_photo.width, 2))
 
     # Distortion model of OpenCV. cv2.projectPoints is several times slower
@@ -424,36 +478,110 @@ def calibrated_positions(photo, primary_photo, shift):
 
 def measure_shift(captures, images_path, s2p, max_concurrency):
     """
-    :return the shift (x, y) that the calibration needs, or None
+    :return ((shift (x, y), 0) that the calibration needs, report), or
+        (None, report) when too few tiles match
     """
     shift = np.zeros(2)
     # Offsets are measured in the raw images, so a large one needs a second look
     for _ in range(2):
-        offsets, tiles = measure_offsets(align_with_calibration(s2p, shift), captures, images_path, max_concurrency)
-        if len(offsets) == 0 or len(offsets) < tiles / 2:
-            return None
+        offsets, _, tiles = measure_offsets(align_with_calibration(s2p, shift), captures, images_path, max_concurrency)
+        if not enough_tiles(offsets, tiles):
+            return None, "%d of %d tiles match, less than half, so no shift can be measured" % (len(offsets), tiles)
         shift += np.median(offsets, axis=0)
-    return shift
+    return (shift, 0.0), None
 
-def is_aligned(align, captures, images_path, max_concurrency, max_median=1.0, max_p90=2.0):
+def measure_shift_and_scale(captures, images_path, s2p, max_concurrency, max_move=5.0):
+    """
+    Measure one scale together with the shift.
+
+    :param max_move pixels that the scale may move a corner of the image. This is
+        about twice the most that was seen on public images of four Mavic 3M, and
+        less than the reach in which tile_offsets finds a tile.
+    :return ((shift (x, y), scale), report), or (None, report) without a usable fit
+    """
+    primary_photo = captures[0][1]
+    middle = np.array([primary_photo.width, primary_photo.height]) / 2
+
+    shift, scale = np.zeros(2), 0.0
+    for _ in range(3):
+        offsets, places, tiles = measure_offsets(align_with_calibration(s2p, shift, scale), captures, images_path, max_concurrency)
+        if not enough_tiles(offsets, tiles):
+            return None, "%d of %d tiles match, less than half, so no scale can be measured" % (len(offsets), tiles)
+
+        # Tiles on one side cannot tell a scale from a shift. An even spread
+        # puts a quarter of the tiles into each quarter of the image.
+        right, lower = (places > middle).T
+        if min(np.mean(quarter) for quarter in (right & lower, right & ~lower, ~right & lower, ~right & ~lower)) < 1 / 8:
+            return None, "the %d tiles that match do not cover the image, so no scale can be measured" % len(offsets)
+
+        shift_change, scale_change = fit_shift_and_scale(places - middle, offsets)
+        shift += shift_change
+        scale += scale_change
+
+    move = abs(scale) * np.hypot(*middle)
+    if move > max_move:
+        return None, "a scale of %.5f moves the corners by %.1f pixels, above the limit of %.1f" % (1 + scale, move, max_move)
+    return (shift, scale), None
+
+def fit_shift_and_scale(places, offsets):
+    """
+    Fit offsets = shift + scale * places with the least sum of distances, so that
+    single bad tiles hardly count.
+    :param places (x, y) of the tiles, from the middle of the image
+    :return (shift (x, y), scale)
+    """
+    count = len(places)
+    equations = np.zeros((2 * count, 3))
+    equations[:count, 0] = equations[count:, 1] = 1
+    equations[:, 2] = places.T.ravel()
+    values = offsets.T.ravel()
+
+    weights = np.ones(count)
+    for _ in range(20):
+        root = np.sqrt(np.tile(weights, 2))
+        fit = np.linalg.lstsq(equations * root[:, np.newaxis], values * root, rcond=None)[0]
+        left = (values - equations @ fit).reshape(2, count)
+        weights = 1 / np.maximum(np.hypot(*left), 0.05)
+    return fit[:2], float(fit[2])
+
+def enough_tiles(offsets, tiles):
+    """At least half of the tiles match"""
+    return len(offsets) > 0 and len(offsets) >= tiles / 2
+
+def check_alignment(align, captures, images_path, max_concurrency, max_median=1.0, max_p90=2.0):
     """
     Check an alignment in the images: at least half of the tiles can be matched,
     and the matches are within a pixel or two of their place.
+    :return { confirmed, median distance in pixels (infinite without a match),
+        report: the numbers in words, and the limits that failed }
     """
-    offsets, tiles = measure_offsets(align, captures, images_path, max_concurrency)
-    if len(offsets) == 0 or len(offsets) < tiles / 2:
-        return False
-    distances = np.hypot(offsets[:, 0], offsets[:, 1])
-    return bool(np.median(distances) <= max_median and np.percentile(distances, 90) <= max_p90)
+    offsets, _, tiles = measure_offsets(align, captures, images_path, max_concurrency)
+    report = "%d of %d tiles match" % (len(offsets), tiles)
+    failed = [] if enough_tiles(offsets, tiles) else ["less than half of the tiles match"]
+    median = float('inf')
+
+    if len(offsets) > 0:
+        distances = np.hypot(offsets[:, 0], offsets[:, 1])
+        median, p90 = np.median(distances), np.percentile(distances, 90)
+        report += ", they are off by %.2f pixels (median) and %.2f pixels (90th percentile)" % (median, p90)
+        if median > max_median:
+            failed.append("the median is above the limit of %.1f" % max_median)
+        if p90 > max_p90:
+            failed.append("the 90th percentile is above the limit of %.1f" % max_p90)
+
+    if failed:
+        report += ". Not confirmed: " + ", ".join(failed)
+    return {'confirmed': not failed, 'median': median, 'report': report}
 
 def measure_offsets(align, captures, images_path, max_concurrency):
     """
     Measure how far off an alignment leaves the band in a few captures.
     :param align function(photo, image) to measure
     :param captures list of (photo, primary band photo)
-    :return (array of the offsets (x, y) of the tiles that match, number of tiles)
+    :return (array of the offsets (x, y) of the tiles that match, array of the
+        middles (x, y) of these tiles, number of tiles)
     """
-    results = []
+    results = {}
 
     def measure(capture):
         photo, primary_photo = capture
@@ -462,14 +590,17 @@ def measure_offsets(align, captures, images_path, max_concurrency):
             primary_image = read_gray(os.path.join(images_path, primary_photo.filename))
             # The second channel tells the image from the empty border
             aligned = align(photo, np.dstack((image, np.ones_like(image))))
-            results.append(tile_offsets(aligned[:, :, 0], aligned[:, :, 1] > 0.99, primary_image))
+            results[photo.filename] = tile_offsets(aligned[:, :, 0], aligned[:, :, 1] > 0.99, primary_image)
         except Exception as e:
             log.WARNING("Cannot measure the band alignment of %s: %s" % (photo.filename, str(e)))
 
     parallel_map(measure, captures, max_concurrency, single_thread_fallback=False)
 
-    offsets = [offset for matches, _ in results for offset in matches]
-    return np.array(offsets).reshape(-1, 2), sum(tiles for _, tiles in results)
+    # In the order of the captures, whichever thread was first
+    results = [results[photo.filename] for photo, _ in captures if photo.filename in results]
+    offsets = [offset for matches, _, _ in results for offset in matches]
+    places = [place for _, matches, _ in results for place in matches]
+    return np.array(offsets).reshape(-1, 2), np.array(places).reshape(-1, 2), sum(tiles for _, _, tiles in results)
 
 def tile_offsets(image, valid, primary_image, tile=256, reach=8, min_score=0.2):
     """
@@ -481,7 +612,8 @@ def tile_offsets(image, valid, primary_image, tile=256, reach=8, min_score=0.2):
 
     :param valid mask of the pixels of image that hold data
     :param reach pixels around the offset of the whole image to search for a tile
-    :return (list of the offsets (x, y) of the tiles that match, number of tiles)
+    :return (list of the offsets (x, y) of the tiles that match, list of the
+        middles (x, y) of these tiles, number of tiles)
     """
     height, width = primary_image.shape
     valid = cv2.erode(valid.astype(np.uint8), np.ones((15, 15), np.uint8), borderValue=0)
@@ -500,6 +632,7 @@ def tile_offsets(image, valid, primary_image, tile=256, reach=8, min_score=0.2):
     dx, dy = 2 * (int(col) - rx), 2 * (int(row) - ry)
 
     offsets = []
+    places = []
     tiles = 0
     for y in range(max(0, reach - dy), min(height, height - dy - reach) - tile + 1, tile):
         for x in range(max(0, reach - dx), min(width, width - dx - reach) - tile + 1, tile):
@@ -513,8 +646,9 @@ def tile_offsets(image, valid, primary_image, tile=256, reach=8, min_score=0.2):
             if scores[row, col] >= min_score and 0 < row < 2 * reach and 0 < col < 2 * reach:
                 offsets.append((dx + col - reach + parabola_peak(scores[row, col - 1:col + 2]),
                                 dy + row - reach + parabola_peak(scores[row - 1:row + 2, col])))
+                places.append((x + tile / 2, y + tile / 2))
 
-    return offsets, tiles
+    return offsets, places, tiles
 
 def parabola_peak(scores):
     """Position of the peak between three neighbors, from the middle one"""
@@ -536,10 +670,35 @@ def read_gray(path):
     image = imread(path, unchanged=True, anydepth=True).astype(np.float32)
     return cv2.cvtColor(image[:, :, :3], cv2.COLOR_RGB2GRAY) if image.shape[2] >= 3 else image[:, :, 0]
 
+def find_matches(photos, images_path, s2p, max_concurrency=1, max_samples=30):
+    """
+    Match photos with their primary band photos, until enough of them match.
+    The result depends on the order of the photos, and not on the threads.
+    :return list of matches, see search_alignment_matrix
+    """
+    matches = []
+    while photos and len(matches) < max_samples:
+        # Never more photos than matches are missing. With more of them, the
+        # fastest threads would decide which matches count.
+        count = max_samples - len(matches)
+        batch, photos = photos[:count], photos[count:]
+        found = compute_matches(batch, images_path, s2p, max_concurrency, max_samples, seed=0)
+        matches += sorted(found, key=lambda m: m['filename'])
+    return matches
+
 def search_alignment_matrix(band, images_path, s2p, max_concurrency=1, max_samples=30):
     """
     Search the images of a band for the matrix that moves it onto the primary band.
     :return the best match with its warp_matrix, dimension and score, or None
+    """
+    return pick_match(compute_matches(band['photos'], images_path, s2p, max_concurrency, max_samples))
+
+def compute_matches(photos, images_path, s2p, max_concurrency, max_samples, seed=None):
+    """
+    :param seed start the random numbers of the feature matching here for each
+        photo. Without it they depend on what the thread did before.
+    :return list of the matches with their filename, warp_matrix and dimension, in
+        the order in which the threads found them
     """
     matrices = []
 
@@ -556,6 +715,9 @@ def search_alignment_matrix(band, images_path, s2p, max_concurrency=1, max_sampl
                 log.WARNING("Cannot find primary band photo for %s" % p['filename'])
                 return
 
+            if seed is not None:
+                cv2.setRNGSeed(seed)
+
             warp_matrix, dimension, algo = compute_homography(os.path.join(images_path, p['filename']),
                                                         os.path.join(images_path, primary_band_photo.filename))
             
@@ -563,6 +725,7 @@ def search_alignment_matrix(band, images_path, s2p, max_concurrency=1, max_sampl
                 log.INFO("%s --> %s good match" % (p['filename'], primary_band_photo.filename))
 
                 matrices.append({
+                    'filename': p['filename'],
                     'warp_matrix': warp_matrix,
                     'eigvals': np.linalg.eigvals(warp_matrix),
                     'dimension': dimension,
@@ -573,22 +736,23 @@ def search_alignment_matrix(band, images_path, s2p, max_concurrency=1, max_sampl
         except Exception as e:
             log.WARNING("Failed to compute homography for %s: %s" % (p['filename'], str(e)))
 
-    parallel_map(parallel_compute_homography, [{'filename': p.filename} for p in band['photos']], max_concurrency, single_thread_fallback=False)
+    parallel_map(parallel_compute_homography, [{'filename': p.filename} for p in photos], max_concurrency, single_thread_fallback=False)
 
-    return pick_match(matrices)
+    return matrices
 
 def pick_match(matches, max_distance=5.0):
+    """Pick the match that most of the others agree with, or None without any"""
+    return next(iter(rank_matches(matches, max_distance)), None)
+
+def rank_matches(matches, max_distance=5.0):
     """
-    Pick the match that most of the others agree with, or None without any.
+    Sort the matches, the ones that most of the others agree with first.
 
     The eigenvalues of a matrix hardly depend on its shift, so they cannot tell
     a match that is one crop row off. The matches that place the image further
     than max_distance pixels from the fewest others come first, and the most
     common eigenvalues decide between these.
     """
-    if not matches:
-        return None
-
     for m1 in matches:
         width, height = m1['dimension']
         grid = np.array([[[x * width, y * height]] for y in (0.25, 0.5, 0.75) for x in (0.25, 0.5, 0.75)])
@@ -601,7 +765,7 @@ def pick_match(matches, max_distance=5.0):
         m1['score'] = acc.sum()
         m1['disagree'] = sum(np.linalg.norm(m1['position'] - m2['position'], axis=2).mean() > max_distance for m2 in matches)
 
-    return min(matches, key=lambda m: (m['disagree'], m['score']))
+    return sorted(matches, key=lambda m: (m['disagree'], m['score']))
 
 def compute_homography(image_filename, align_image_filename):
     try:

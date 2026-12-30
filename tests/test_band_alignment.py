@@ -6,10 +6,13 @@ the DJI Mavic 3M image processing guide in their own order, while the engine
 follows them backwards.
 """
 import contextlib
+import functools
 import io
 import os
 import tempfile
+import time
 import unittest
+from unittest import mock
 
 import cv2
 import numpy as np
@@ -32,10 +35,11 @@ FLAT_GREEN = ((760, 760, 0, 0, 0, 0, 0, 0, 0), (1, 0, 0, 0, 1, 0, 0, 0, 1))
 FLAT_NIR = ((760, 760, 0, 0, 0, 0, 0, 0, 0), (0.995, 0.006, 8.0, -0.006, 0.995, -5.0, 0, 0, 1))
 
 
-def field(seed):
+@functools.lru_cache(maxsize=8)
+def field(seed, size=(WIDTH, HEIGHT)):
     """Crop rows with plants, gaps and soil, all of it different in each capture"""
     rng = np.random.default_rng(seed)
-    h, w = HEIGHT + 2 * MARGIN, WIDTH + 2 * MARGIN
+    h, w = size[1] + 2 * MARGIN, size[0] + 2 * MARGIN
     noise = lambda size: cv2.GaussianBlur(rng.standard_normal((h, w)).astype(np.float32), (0, 0), size) * size
     rows = 0.5 + 0.5 * np.cos(2 * np.pi * np.arange(w, dtype=np.float32) / ROW)
     plants = (noise(12) > -0.25).astype(np.float32)
@@ -43,16 +47,17 @@ def field(seed):
     return np.clip(image, 0.02, 0.98)
 
 
-def to_shared_plane(points, calibration):
+def to_shared_plane(points, calibration, size=(WIDTH, HEIGHT)):
     """Undistort pixels of a raw image, then apply its homography"""
+    width, height = size
     (fx, fy, cx, cy, *distortion), homography = calibration
-    camera = np.array([[fx, 0, WIDTH / 2 + cx], [0, fy, HEIGHT / 2 + cy], [0, 0, 1]])
+    camera = np.array([[fx, 0, width / 2 + cx], [0, fy, height / 2 + cy], [0, 0, 1]])
     points = cv2.undistortPoints(points.reshape(-1, 1, 2).astype(np.float64), camera, np.array(distortion, dtype=np.float64), P=camera)
     return cv2.perspectiveTransform(points, np.array(homography, dtype=np.float64).reshape(3, 3)).reshape(-1, 2)
 
 
-def pixels():
-    return np.dstack(np.meshgrid(np.arange(WIDTH), np.arange(HEIGHT)))
+def pixels(size=(WIDTH, HEIGHT)):
+    return np.dstack(np.meshgrid(np.arange(size[0]), np.arange(size[1])))
 
 
 class TestBandAlignment(unittest.TestCase):
@@ -131,7 +136,7 @@ class TestBandAlignment(unittest.TestCase):
         for rows, expected in [(0, True), (1, False), (-1, False), (3, False)]:
             with self.subTest(rows=rows):
                 align = multispectral.align_with_calibration(s2p, (rows * ROW, 0))
-                self.assertEqual(multispectral.is_aligned(align, captures, self.images, 1), expected)
+                self.assertEqual(multispectral.check_alignment(align, captures, self.images, 1)['confirmed'], expected)
 
     def test_wrong_calibration_falls_back_to_the_search(self):
         wrong = ((760, 760, 0, 0, 0.35, 0, 0, 0, 0), FLAT_NIR[1])
@@ -165,6 +170,281 @@ class TestBandAlignment(unittest.TestCase):
                 setattr(photo, attr, value)
                 self.assertIsNone(photo.get_band_calibration())
                 setattr(photo, attr, original)
+
+
+class TestCalibrationRest(unittest.TestCase):
+    """
+    What the calibration leaves after one shift. These photos have more tiles
+    than those above, and the near infrared shows dark what is bright in the green.
+    """
+    SIZE = (1200, 920)
+    GREEN = ((1400, 1396, -1.5, -7, 0.03, -0.08, -0.001, -0.0005, 0.01), GREEN[1])
+    NIR = ((1411, 1407, -8, 6, 0.02, -0.06, 0.001, -0.0008, 0.0), NIR[1])
+    SHIFT = (6.0, -4.0)
+    GROWTH = 0.005 # 3.8 pixels in the corners
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.images = tmp.name
+        self.middle = np.array(self.SIZE) / 2
+
+    def seen(self, band, shift, rest):
+        """Where each pixel of a photo lies in the field, without the margin"""
+        if band == 'Green':
+            return to_shared_plane(pixels(self.SIZE), self.GREEN, self.SIZE)
+        points = to_shared_plane(pixels(self.SIZE), self.NIR, self.SIZE)
+        return points + (points - self.middle) @ np.array(rest).T + shift
+
+    def write(self, name, capture, image, calibration):
+        dewarp, matrix = (",".join(map(str, t)) for t in calibration)
+        packet = ('<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+                  '<rdf:Description xmlns:Camera="http://pix4d.com/camera/1.0/" xmlns:drone-dji="http://www.dji.com/drone-dji/1.0/" '
+                  'drone-dji:CaptureUUID="capture%s" Camera:BandName="%s" drone-dji:DewarpData="2023-02-02;%s" drone-dji:CalibratedHMatrix="%s" '
+                  'drone-dji:CalibratedOpticalCenterX="%f" drone-dji:CalibratedOpticalCenterY="%f"/></rdf:RDF></x:xmpmeta>'
+                  % (capture, name, dewarp, matrix, *self.middle))
+        path = os.path.join(self.images, "%04d_%s.TIF" % (capture, name))
+        Image.fromarray((image * 60000).astype(np.uint16)).save(path, tiffinfo={271: "DJI", 272: "M3M", 700: packet.encode()})
+        return ODM_Photo(path)
+
+    def make_job(self, shifts=(SHIFT,) * 4, rest=((0, 0), (0, 0)), plain=None, other=0.0):
+        """
+        :param rest matrix that moves the near infrared around the middle, on top of the shift
+        :param plain part of the photos without any detail, as (rows, columns)
+        :param other how much of the near infrared the green does not show, from 0 to 1
+        """
+        bands = [{'name': 'Green', 'photos': []}, {'name': 'NIR', 'photos': []}]
+        for i, shift in enumerate(shifts):
+            scene = field(i, self.SIZE)
+            scenes = {'Green': scene, 'NIR': (1 - other) * (1 - scene) + other * field(100 + i, self.SIZE)}
+            for band, calibration in zip(bands, (self.GREEN, self.NIR)):
+                x, y = cv2.split((self.seen(band['name'], shift, rest) + MARGIN).astype(np.float32).reshape(*self.SIZE[::-1], 2))
+                image = cv2.remap(scenes[band['name']], x, y, cv2.INTER_LINEAR)
+                if plain is not None:
+                    image[plain] = 0.5
+                band['photos'].append(self.write(band['name'], i, image, calibration))
+        s2p, _ = multispectral.compute_band_maps(bands, 'Green')
+        return bands, s2p
+
+    def align(self, bands, s2p, max_concurrency=1):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            alignment = multispectral.compute_band_alignment(bands, 'Green', self.images, s2p, max_concurrency)
+        return alignment['NIR'], out.getvalue()
+
+    def errors(self, align, photo, shift=SHIFT, rest=((0, 0), (0, 0))):
+        """Distance in pixels between the band and the green band, over the image"""
+        shape = (*self.SIZE[::-1], 2)
+        field_x, field_y = cv2.split(self.seen('NIR', shift, rest).astype(np.float32).reshape(shape))
+        there = np.dstack([align(photo, c[:, :, np.newaxis]) for c in (field_x, field_y)])
+        here = self.seen('Green', None, None).reshape(shape)
+        inside = (slice(60, -60), slice(60, -60))
+        return np.linalg.norm(there - here, axis=2)[inside]
+
+    def assertWithinLimits(self, errors):
+        self.assertLess(np.median(errors), 1)
+        self.assertLess(np.percentile(errors, 90), 2)
+
+    def no_search(self):
+        """The search finds nothing in these photos, so that a test shows what is left without it"""
+        return mock.patch.object(multispectral, 'compute_homography', return_value=(None, (None, None), None))
+
+    def test_scale(self):
+        for shear in (0, 0.0006):
+            with self.subTest(shear=shear):
+                rest = ((self.GROWTH, shear), (0, self.GROWTH))
+                bands, s2p = self.make_job(rest=rest)
+                with self.no_search():
+                    align, out = self.align(bands, s2p)
+                self.assertRegex(out, r"NIR band moved by .* compared with the Green band: \d+ of \d+ tiles match, .*Not confirmed: the median is above the limit")
+                self.assertRegex(out, r"NIR band will be aligned using .* and a scale of 0\.995")
+                errors = self.errors(align, bands[1]['photos'][0], rest=rest)
+                self.assertWithinLimits(errors)
+                if shear == 0:
+                    self.assertLess(errors.max(), 0.5)
+
+    def test_shift_alone_is_kept_when_it_is_confirmed(self):
+        bands, s2p = self.make_job(rest=((0.0005, 0), (0, 0.0005)))
+        with mock.patch.object(multispectral, 'measure_shift_and_scale') as measure:
+            _, out = self.align(bands, s2p)
+        measure.assert_not_called()
+        self.assertRegex(out, r"NIR band will be aligned using the calibration in the images and a shift of \(-\d\.\d+, \d\.\d+\) pixels")
+
+    def test_scale_is_refused(self):
+        lower = slice(int(self.SIZE[1] * 0.55), None)
+        cases = [("moves the corners too far", dict(rest=((0.0085, 0), (0, 0.0085))), "above the limit of 5.0"),
+                 ("lower part without detail", dict(rest=((self.GROWTH, 0), (0, self.GROWTH)), plain=(lower, slice(None))), "do not cover the image")]
+        for name, job, reason in cases:
+            with self.subTest(name):
+                bands, s2p = self.make_job(**job)
+                fit, report = multispectral.measure_shift_and_scale([(p, s2p[p.filename]) for p in bands[1]['photos']], self.images, s2p, 1)
+                self.assertIsNone(fit)
+                self.assertIn(reason, report)
+
+    def test_bad_tiles_do_not_move_the_fit(self):
+        x, y = np.meshgrid(np.linspace(-600, 600, 6), np.linspace(-400, 400, 4))
+        places = np.column_stack((x.ravel(), y.ravel()))
+        offsets = np.array([3.0, -2.0]) + 0.002 * places
+        offsets[[0, 5, 11, 17]] += [7, -6]
+        shift, scale = multispectral.fit_shift_and_scale(places, offsets)
+        np.testing.assert_allclose([*shift, scale], [3, -2, 0.002], atol=0.02)
+
+    def test_one_row_off_is_refused_with_a_scale(self):
+        rest = ((self.GROWTH, 0), (0, self.GROWTH))
+        bands, s2p = self.make_job(rest=rest)
+        captures = [(p, s2p[p.filename]) for p in bands[1]['photos']]
+        for rows, expected in [(0, True), (1, False), (-1, False)]:
+            with self.subTest(rows=rows):
+                align = multispectral.align_with_calibration(s2p, (rows * ROW - self.SHIFT[0], -self.SHIFT[1]), -self.GROWTH)
+                self.assertEqual(multispectral.check_alignment(align, captures, self.images, 1)['confirmed'], expected)
+
+    def test_unconfirmed_shift_is_better_than_none(self):
+        # A shear that one scale cannot follow
+        rest = ((0, 0.009), (0, 0))
+        bands, s2p = self.make_job(rest=rest)
+        with self.no_search():
+            align, out = self.align(bands, s2p)
+        self.assertRegex(out, r"\[WARNING\] No alignment of band NIR could be confirmed .* and a shift of .* It was \d\.\d pixels off, less than the calibration alone")
+        errors = self.errors(align, bands[1]['photos'][0], rest=rest)
+        self.assertLess(np.median(errors), 3)
+        self.assertLess(np.median(errors), np.hypot(*self.SHIFT) / 2)
+
+    def test_unconfirmed_shift_one_row_off_is_dropped(self):
+        # The captures that are checked are one row off from those that are
+        # measured. With the second shift that is still closer than no shift.
+        for x, row in [(6, ROW), (50, -ROW)]:
+            with self.subTest(x=x):
+                bands, s2p = self.make_job([(x + row, -4), (x, -4)] * 2)
+                with self.no_search():
+                    align, out = self.align(bands, s2p)
+                self.assertRegex(out, r"\[WARNING\] .* will use the calibration in the images alone. The band can be off by the shift that could not be measured\. Check")
+                errors = self.errors(align, bands[1]['photos'][1], (x, -4))
+                self.assertAlmostEqual(np.median(errors), np.hypot(x, -4), delta=0.5)
+
+    def test_other_content_keeps_the_calibration(self):
+        bands, s2p = self.make_job(other=0.85)
+        with self.no_search():
+            align, out = self.align(bands, s2p)
+        self.assertRegex(out, r"\[WARNING\] .* will use the calibration in the images alone. The band can be off by the shift that could not be measured")
+        self.assertAlmostEqual(np.median(self.errors(align, bands[1]['photos'][0])), np.hypot(*self.SHIFT), delta=0.1)
+
+    def test_two_groups_of_captures(self):
+        # As two lines of a flight that need two shifts. Captures 0 and 2 are
+        # measured, 1 and 3 are checked, so each half holds both groups or one.
+        for apart, order, confirmed in [(1.4, (0, 0, 1, 1), True), (1.4, (0, 1, 0, 1), False), (5.0, (0, 0, 1, 1), False)]:
+            with self.subTest(apart=apart, order=order):
+                shifts = [(self.SHIFT[0] + apart * (group - 0.5), self.SHIFT[1]) for group in order]
+                bands, s2p = self.make_job(shifts)
+                with self.no_search():
+                    align, out = self.align(bands, s2p)
+                self.assertEqual("could be confirmed" not in out, confirmed)
+                if confirmed:
+                    self.assertWithinLimits(np.array([self.errors(align, p, shift) for p, shift in zip(bands[1]['photos'], shifts)]))
+
+    def test_order_of_the_photos(self):
+        # Half of the captures need another shift, so the pick decides the result
+        shifts = [(self.SHIFT[0] + 0.3 * i, self.SHIFT[1]) for i in range(5)]
+        bands, s2p = self.make_job(shifts)
+        photo = bands[1]['photos'][0]
+        image = multispectral.read_gray(os.path.join(self.images, photo.filename))
+        results = set()
+        for order, threads in [((0, 1, 2, 3, 4), 1), ((4, 2, 0, 3, 1), 1), ((1, 0, 4, 2, 3), 3)]:
+            shuffled = [{'name': band['name'], 'photos': [band['photos'][i] for i in order]} for band in bands]
+            align, _ = self.align(shuffled, s2p, threads)
+            results.add(align(photo, image).tobytes())
+        self.assertEqual(len(results), 1)
+
+
+class TestCheckAlignment(unittest.TestCase):
+    def test_a_refusal_names_the_limit(self):
+        far = [(0.5, 0)] * 8 + [(3, 0)] * 2
+        cases = [([(0.5, 0)] * 10, 20, True, []),
+                 ([(0.5, 0)] * 10, 21, False, ["less than half of the tiles match"]),
+                 ([(0, 1.2)] * 10, 10, False, ["the median is above the limit of 1.0"]),
+                 (far, 10, False, ["the 90th percentile is above the limit of 2.0"]),
+                 ([(9, 9)] * 2, 10, False, ["less than half", "the median", "the 90th percentile"]),
+                 ([], 10, False, ["less than half of the tiles match"]),
+                 ([], 0, False, ["less than half of the tiles match"])]
+        for offsets, tiles, confirmed, reasons in cases:
+            with self.subTest(offsets=offsets, tiles=tiles):
+                measured = np.array(offsets, dtype=float).reshape(-1, 2), None, tiles
+                with mock.patch.object(multispectral, 'measure_offsets', return_value=measured):
+                    check = multispectral.check_alignment(None, [], None, 1)
+                self.assertEqual(check['confirmed'], confirmed)
+                self.assertTrue(check['report'].startswith("%d of %d tiles match" % (len(offsets), tiles)))
+                self.assertEqual("Not confirmed" in check['report'], not confirmed)
+                for reason in reasons:
+                    self.assertIn(reason, check['report'])
+
+
+class TestSearchCandidates(unittest.TestCase):
+    """The search of a band whose calibration does not hold, on photos of a flat field"""
+    make_photo = TestBandAlignment.make_photo
+    make_job = TestBandAlignment.make_job
+    align = TestBandAlignment.align
+    errors = TestBandAlignment.errors
+    setUp = TestBandAlignment.setUp
+
+    WRONG = ((760, 760, 0, 0, 0.35, 0, 0, 0, 0), FLAT_NIR[1])
+    # From the near infrared to the green
+    RIGHT = np.array(FLAT_NIR[1], dtype=np.float64).reshape(3, 3)
+
+    def matrix(self, dx):
+        matrix = self.RIGHT.copy()
+        matrix[0, 2] += dx
+        return matrix
+
+    def run_search(self, moves, order=None, max_concurrency=1):
+        """
+        :param moves how many pixels the match of each capture is off
+        """
+        bands, s2p = self.make_job(FLAT_GREEN, FLAT_NIR, ((0, 0),) * len(moves), tags=(FLAT_GREEN, self.WRONG))
+        if order is not None:
+            bands = [{'name': band['name'], 'photos': [band['photos'][i] for i in order]} for band in bands]
+        searched = []
+
+        def compute_homography(image, primary_image):
+            capture = int(os.path.basename(image)[:4])
+            searched.append(capture)
+            return self.matrix(moves[capture]), (WIDTH, HEIGHT), 'feat'
+
+        with mock.patch.object(multispectral, 'compute_homography', compute_homography):
+            align, out = self.align(bands, s2p)
+        return align, out, bands, searched
+
+    def test_a_later_candidate_is_confirmed(self):
+        # Captures 0, 2, 4, 6 and 8 are searched. Three of them agree on a wrong place
+        moves = [8, 0, 8.5, 0, 0, 0, 8.2, 0, 0.2]
+        align, out, bands, _ = self.run_search(moves)
+        self.assertIn("NIR band will be aligned using warp matrix", out)
+        self.assertLess(np.percentile(self.errors(align, sorted(bands[1]['photos'], key=lambda p: p.filename)[0], FLAT_GREEN, FLAT_NIR), 90), 1)
+
+    def test_no_candidate_is_confirmed(self):
+        _, out, _, _ = self.run_search([ROW] * 5)
+        self.assertNotIn("NIR band will be aligned using warp matrix", out)
+        self.assertRegex(out, r"\[WARNING\] No alignment of band NIR could be confirmed")
+
+    def test_captures_that_check_are_not_searched(self):
+        for order in [(0, 1, 2, 3, 4), (3, 1, 4, 0, 2)]:
+            with self.subTest(order=order):
+                _, _, _, searched = self.run_search([0] * 5, order)
+                self.assertEqual(searched, [0, 2, 4])
+
+    def test_enough_matches_in_the_order_of_the_photos(self):
+        # Every third photo matches, and some take longer than the ones after them
+        photos = [mock.Mock(filename="%04d.TIF" % i) for i in range(40)]
+        s2p = {p.filename: p for p in photos}
+
+        def compute_homography(image, primary_image):
+            number = int(os.path.basename(image)[:4])
+            time.sleep(0.002 * (number % 5))
+            # The feature matching draws random numbers of OpenCV
+            matrix = np.eye(3) + cv2.randu(np.zeros((3, 3)), 0, 0.1)
+            return (matrix, (WIDTH, HEIGHT), 'feat') if number % 3 == 0 else (None, (None, None), None)
+
+        with mock.patch.object(multispectral, 'compute_homography', compute_homography), contextlib.redirect_stdout(io.StringIO()):
+            matches = multispectral.find_matches(photos, self.images, s2p, max_concurrency=4, max_samples=8)
+        self.assertEqual([m['filename'] for m in matches], ["%04d.TIF" % i for i in range(0, 24, 3)])
+        self.assertEqual(len({m['warp_matrix'].tobytes() for m in matches}), 1)
 
 
 class TestPickMatch(unittest.TestCase):
