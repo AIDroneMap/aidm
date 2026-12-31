@@ -3,14 +3,15 @@
 # scripts/smoke-test.sh golden; the header of scripts/golden-compare.py names
 # the files left out and why.
 #
-# Pinned for 0.5.0, from the golden input golden-vineyard-small-v1-b3c5b321
+# Pinned for 0.5.1, from the golden input golden-vineyard-small-v1-b3c5b321
 # (scripts/smoke-test.conf).
 # The hashes were taken with GOLDEN_DIAGNOSTIC=1 on a scratch machine, an AMD
-# EPYC 9575F (family 26, model 2), with an amd64 CPU image of 0.5.0 built there:
-# two runs, every hash below the same in both. Only odm_dem/dsm.tif and
-# opensfm/stats/ortho.png.aux.xml differ from the list of 0.4.0. The other 16
-# hashes were also seen on an Intel Xeon Platinum 8573C and an AMD EPYC 9V74
-# (run 51848064989) and on an AMD EPYC 7763 (run 51750030422).
+# EPYC of family 26, model 2, with an amd64 CPU image of 0.5.1 built there: two
+# runs, every hash below the same in both. The machine does not give the full
+# name of the CPU model. Only odm_dem/dsm.tif and opensfm/stats/ortho.png.aux.xml
+# differ from the list of 0.5.0. The other 16 hashes were also seen on an Intel
+# Xeon Platinum 8573C and an AMD EPYC 7763 (run 52683015240) and on an AMD EPYC
+# 9V45 (run 52460403095).
 # The golden comparison of the release workflow proves them on the runners, in
 # every dry run, nightly and tag run.
 # The scratch machine ran with 4 CPUs online and the runners have 4 CPUs, so the
@@ -32,7 +33,7 @@
 # opensfm/stats/ortho.png.aux.xml through the metadata of the orthophoto. A
 # pull request that changes VERSION changes their hashes and pins them again.
 c73737133f546451eedbf3e205badcd8ff5cda2f05dcc0764aff1b58768d45bb  odm_dem/dsm.preview.tif.aux.xml
-a1e8139ced7d84b7fea430a575303350923698b6719cd91cba84291abfd8c61f  odm_dem/dsm.tif
+9f996858eed16207c076a3c34edde2c809df13a94bf6786757f96781b10a5c8a  odm_dem/dsm.tif
 1d82168acc3c98e181aed49286abc10c19e92aa55a946b7ed358defb47bb7cff  odm_filterpoints/point_cloud.ply
 a390a62284c4060bdac396aac7f6937e71ebccd02c75fe28ddad7d41747b660b  odm_filterpoints/point_cloud_stats.json
 bf8628d001dfe0b7358c3433cff4878c71d42c27f1dff3d490714244b889b2bd  odm_georeferencing/odm_georeferenced_model.bounds.geojson
@@ -43,7 +44,7 @@ a81f56dd2d304be187cbfb72a3ed742e1df97c325db36d6f25f3b36659e68275  odm_orthophoto
 0d4f524878fcefb09776916578d6f53358523c58a998eecfe094aafb7ce3f4fa  odm_report/camera_mappings.npz
 722f4445cd1173b81f379f67bbe81ce76d9c18201b236be4f00455df4f756ab3  opensfm/stats/dsm.png.aux.xml
 93d9ce737e2f5aa8819e625c0108227c81d432e415c737e59ddf8577366a680d  opensfm/stats/dsm_gradient.png
-cbdbb7775536c55efa16f74dd3d996e4eb34e232b9a3b365060bd31ddcbe7f12  opensfm/stats/ortho.png.aux.xml
+efb2cbee087e165f264db7165c654c809b52852e1314410c4806fded8157b521  opensfm/stats/ortho.png.aux.xml
 bc83bf9f833ae9f80167bf3b3fbbd7d3571072d917259c357e2f20ab8ea6ce45  opensfm/stats/ortho.wld
 192cfca9d4906b46ff0a41ca5b601b17beaf9f62f0b346b8427a2ecc656a1593  opensfm/stats/overlap.png
 f3cc9254764d872b797c1d798b2fa95e75aa2dca5dbd41c5c3b0731217c30119  opensfm/stats/overlap.png.aux.xml
